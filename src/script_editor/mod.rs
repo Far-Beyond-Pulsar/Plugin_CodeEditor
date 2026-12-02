@@ -110,6 +110,7 @@ impl ScriptEditor {
         let dock_area = cx.new(|cx| {
             DockArea::new_with_channel("script-editor-dock", None, DockChannel(6), window, cx)
                 .panel_style(PanelStyle::TabBar)
+                .tab_variant(ui::tab::TabVariant::Mini)
         });
         dock_area.update(cx, |dock_area, cx| {
             dock_area.set_toggle_button_visible(false, cx);
