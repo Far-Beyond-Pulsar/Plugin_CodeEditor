@@ -939,7 +939,14 @@ impl Render for FilePanel {
                 }),
             )
             .children(bar)
-            .child(div().flex_1().min_h_0().child(self.view.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .children(ui_common::code_background::layer(cx))
+                    .child(self.view.clone()),
+            )
             .context_menu(move |menu, _window, _cx| {
                 menu.menu("Undo", Box::new(EditorUndo))
                     .menu("Redo", Box::new(EditorRedo))

@@ -624,13 +624,6 @@ impl EventEmitter<PanelEvent> for ScriptEditor {}
 impl EventEmitter<text_editor::TextEditorEvent> for ScriptEditor {}
 
 impl ScriptEditor {
-    fn editor_view(editor: &Entity<TextEditor>, cx: &App) -> AnyElement {
-        match editor.read(cx).current_view() {
-            Some(view) => view.into_any_element(),
-            None => div().into_any_element(),
-        }
-    }
-
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.text_editor.read(cx);
         let path = editor
@@ -936,18 +929,22 @@ impl Render for ScriptEditor {
                                     resizable_panel().child(
                                         div()
                                             .size_full()
+                                            .relative()
                                             .bg(cx.theme().background)
                                             .border_r_1()
                                             .border_color(cx.theme().border)
-                                            .child(Self::editor_view(&self.diff_before_editor, cx)),
+                                            .children(ui_common::code_background::layer(cx))
+                                            .children(self.diff_before_editor.read(cx).current_view()),
                                     ),
                                 )
                                 .child(
                                     resizable_panel().child(
                                         div()
                                             .size_full()
+                                            .relative()
                                             .bg(cx.theme().background)
-                                            .child(Self::editor_view(&self.diff_editor, cx)),
+                                            .children(ui_common::code_background::layer(cx))
+                                            .children(self.diff_editor.read(cx).current_view()),
                                     ),
                                 ),
                         ),

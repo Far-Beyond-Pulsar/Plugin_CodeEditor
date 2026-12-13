@@ -167,6 +167,11 @@ impl TextEditor {
         settings: plugin_editor_api::EditorSettingsSnapshot,
     ) -> Self {
         let (ai_requests, receiver) = futures::channel::mpsc::unbounded();
+        let background = ui_common::code_background::entity(cx);
+        cx.observe(&background, |this: &mut Self, _, cx| {
+            this.apply_theme(cx);
+            cx.notify();
+        }).detach();
         let mut editor = Self {
             focus_handle: cx.focus_handle(),
             tab_width: settings.integer("tab_width", 4).clamp(1, 16) as usize,
@@ -197,7 +202,7 @@ impl TextEditor {
         cx: &mut Context<Self>,
     ) -> Entity<WgpuiEditorView> {
         let show_minimap = self.show_minimap;
-        let theme = surface_theme(cx.theme());
+        let theme = surface_theme(cx.theme(), ui_common::code_background::has_image(cx));
         let surface = EditorSurface::with_language(
             content,
             mockaco_renderer::DisplayConfig::unwrapped().tab_width(self.tab_width),
@@ -550,7 +555,7 @@ impl TextEditor {
 
     /// Pushes the active UI theme into every open editor when it changes.
     pub(crate) fn apply_theme(&mut self, cx: &mut Context<Self>) {
-        let theme = surface_theme(cx.theme());
+        let theme = surface_theme(cx.theme(), ui_common::code_background::has_image(cx));
         if self.applied_theme.as_ref() == Some(&theme) {
             return;
         }
@@ -754,7 +759,7 @@ fn syntax_theme(theme: &ui::Theme) -> mockaco_language::Theme {
     syntax
 }
 
-fn surface_theme(theme: &ui::Theme) -> SurfaceTheme {
+fn surface_theme(theme: &ui::Theme, has_background_image: bool) -> SurfaceTheme {
     let editor = &theme.highlight_theme.style;
     let active_line = editor
         .editor_active_line
@@ -765,6 +770,7 @@ fn surface_theme(theme: &ui::Theme) -> SurfaceTheme {
         .map(surface_color_from_hsla)
         .unwrap_or_else(|| surface_color_from_hsla(theme.muted_foreground));
     let background = surface_color_from_hsla(theme.background);
+    let background = if has_background_image { with_alpha(background, 0) } else { background };
     SurfaceTheme {
         background,
         gutter_background: background,
