@@ -24,6 +24,7 @@ use mockaco_gpui::{
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use ui::ActiveTheme as _;
+use ui_common::appearance::CodeFont;
 
 actions!(
     mockaco_editor,
@@ -87,9 +88,6 @@ pub struct EditorServerCommand {
     pub id: String,
 }
 
-const FONT_FAMILY: &str = "JetBrains Mono";
-const FONT_SIZE: f32 = 14.0;
-const LINE_HEIGHT: f32 = 20.0;
 #[derive(Clone)]
 pub enum TextEditorEvent {
     OpenFolderRequested(PathBuf),
@@ -172,6 +170,15 @@ impl TextEditor {
             this.apply_theme(cx);
             cx.notify();
         }).detach();
+        cx.observe_global::<CodeFont>(|this, cx| {
+            let font = cx.global::<CodeFont>().clone();
+            for file in &this.open_files {
+                file.view.update(cx, |view, cx| {
+                    view.set_font(font.family.clone(), font.size, font.line_height);
+                    cx.notify();
+                });
+            }
+        }).detach();
         let mut editor = Self {
             focus_handle: cx.focus_handle(),
             tab_width: settings.integer("tab_width", 4).clamp(1, 16) as usize,
@@ -202,6 +209,7 @@ impl TextEditor {
         cx: &mut Context<Self>,
     ) -> Entity<WgpuiEditorView> {
         let show_minimap = self.show_minimap;
+        let font = cx.try_global::<CodeFont>().cloned().unwrap_or_default();
         let theme = surface_theme(cx.theme(), ui_common::code_background::has_image(cx));
         let surface = EditorSurface::with_language(
             content,
@@ -211,7 +219,7 @@ impl TextEditor {
         );
         let view = cx.new(|cx| {
             let mut view = WgpuiEditorView::new(surface, cx);
-            view.set_font(FONT_FAMILY, FONT_SIZE, LINE_HEIGHT);
+            view.set_font(font.family, font.size, font.line_height);
             view.set_show_minimap(show_minimap, cx);
             view
         });
