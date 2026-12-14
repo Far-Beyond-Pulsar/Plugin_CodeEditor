@@ -38,6 +38,7 @@ impl TextEditor {
             for file in &this.open_files {
                 crate::script_editor::ai::tools::unregister(&file.path);
             }
+            crate::script_editor::ai::tools::unregister_open_handler(this.ai_open_handler_id);
         })
         .detach();
     }
@@ -64,15 +65,30 @@ impl TextEditor {
                 .collect();
             return Ok(json!({ "files": files }));
         }
+        if let BufferOp::Open = op {
+            // Already open (another tool opened it in the meantime): nothing to do.
+            if self.view_for(&path).is_some() {
+                return Ok(json!({ "opened": true, "already_open": true }));
+            }
+            self.open_new_tab(path, cx);
+            return Ok(json!({ "opened": true }));
+        }
         let view = self
             .view_for(&path)
             .ok_or_else(|| format!("{} is not open.", path.display()))?;
         match op {
             BufferOp::OpenFiles => unreachable!("answered above"),
+            BufferOp::Open => unreachable!("answered above"),
             BufferOp::Read {
                 start_line,
                 end_line,
-            } => Ok(read_lines(&view.read(cx).text(), start_line, end_line)),
+            } => {
+                let mut result = read_lines(&view.read(cx).text(), start_line, end_line);
+                if let Some(object) = result.as_object_mut() {
+                    object.insert("source".into(), json!("buffer"));
+                }
+                Ok(result)
+            }
             BufferOp::Selection => {
                 let view = view.read(cx);
                 Ok(selection_json(&view.text(), view.selection_range()))
@@ -181,6 +197,7 @@ impl TextEditor {
 mod tests {
     use super::*;
     use crate::script_editor::ai::tools::execute_ai_tool;
+    use crate::script_editor::ai::tools::lock_tests;
     // `super::*` brings in `gpui::*`, whose `test` attribute would shadow the
     // built-in one that `#[gpui::test]` expands to, and recurse.
     use core::prelude::v1::test;
@@ -195,6 +212,7 @@ mod tests {
     }
 
     const SOURCE: &str = "fn a() {}\nfn b() {}\nfn c() {}\n";
+
 
     fn open_editor<'a>(
         cx: &'a mut TestAppContext,
@@ -238,6 +256,7 @@ mod tests {
 
     #[gpui::test]
     fn tools_read_the_live_buffer_and_selection(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
         let (_editor, path, cx) = open_editor(cx, "read");
         let read = run_tool(
             cx,
@@ -256,6 +275,7 @@ mod tests {
 
     #[gpui::test]
     fn a_proposed_edit_opens_a_review_and_nothing_is_written(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
         let (editor, path, cx) = open_editor(cx, "propose");
         let reply = run_tool(
             cx,
@@ -290,6 +310,7 @@ mod tests {
 
     #[gpui::test]
     fn bad_proposals_are_refused_without_touching_the_buffer(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
         let (editor, path, cx) = open_editor(cx, "bad");
         let error = run_tool(
             cx,
@@ -302,5 +323,36 @@ mod tests {
         let view = editor.read_with(cx, |editor, _| editor.view_for(&path).unwrap());
         assert!(!view.read_with(cx, |view, _| view.is_reviewing()));
         assert_eq!(view.read_with(cx, |view, _| view.text()), SOURCE);
+    }
+
+    #[gpui::test]
+    fn a_proposal_to_a_closed_file_opens_it_and_reviews(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        cx.update(|cx| ui::init(cx));
+        let dir =
+            std::env::temp_dir().join(format!("pulsar_ai_tools_{}_closed", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.rs");
+        std::fs::write(&path, SOURCE).unwrap();
+        let (_host, vcx) = cx.add_window_view(|_, _| Host);
+        // Deliberately NOT opened: the tool must open it itself.
+        let editor = vcx.update(|window, app| {
+            app.new(|cx| TextEditor::new_with_settings(window, cx, Default::default()))
+        });
+        vcx.run_until_parked();
+
+        let reply = run_tool(
+            vcx,
+            &path,
+            "code_editor_propose_edit",
+            json!({ "start_line": 2, "end_line": 2, "new_text": "fn b() -> u8 { 1 }" }),
+        )
+        .unwrap();
+        assert_eq!(reply["status"], "awaiting_user_review");
+
+        let view = editor.read_with(vcx, |editor, _| editor.view_for(&path).unwrap());
+        assert!(view.read_with(vcx, |view, _| view.is_reviewing()));
+        // The file on disk is untouched until the user decides and saves.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
     }
 }

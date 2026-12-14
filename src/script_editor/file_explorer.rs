@@ -1099,7 +1099,10 @@ impl FileExplorer {
 
         let viewport_height = self.get_viewport_height();
         self.set_scroll_offset_clamped(new_offset, viewport_height);
-        cx.notify();
+        if self.scroll_handle.offset() != current_offset {
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     /// Set scroll offset with bounds checking to prevent out-of-bounds scrolling

@@ -1649,6 +1649,9 @@ mod tests {
     }
 
     fn status_of(settings: EditorSettingsSnapshot, cx: &mut TestAppContext) -> (bool, String) {
+        // Editors claim the chat tools' global open-handler slot; serialize with
+        // the buffer_tools tests so neither steals a registration mid-request.
+        let _guard = crate::script_editor::ai::tools::lock_tests();
         let (_host, cx) = cx.add_window_view(|_, _| Host);
         let editor = cx.update(|window, app| {
             app.new(|cx| TextEditor::new_with_settings(window, cx, settings))

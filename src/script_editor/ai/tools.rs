@@ -14,11 +14,13 @@
 
 use super::prompt::{region_lines, splice};
 use anyhow::{anyhow, bail, Result};
+use engine_fs::virtual_fs as vfs;
 use futures::channel::mpsc::UnboundedSender;
 use plugin_editor_api::{AiToolDefinition, PluginError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tool_registry::{DynamicTool, ToolContext, ToolRegistry};
@@ -31,6 +33,10 @@ const MAX_READ_LINES: usize = 2000;
 /// What a tool asks of an open document.
 #[derive(Debug)]
 pub(crate) enum BufferOp {
+    /// Open `path` as a tab in the editor holding this channel, without
+    /// stealing focus. Sent through the global open handler when a tool needs
+    /// a file that is not open yet (see [`request_open`]).
+    Open,
     OpenFiles,
     Read {
         start_line: Option<usize>,
@@ -92,6 +98,140 @@ pub(crate) fn unregister(path: &Path) {
     }
 }
 
+/// Whether any editor currently holds `path` open.
+fn is_open(path: &Path) -> bool {
+    senders().lock().is_ok_and(|map| map.contains_key(&key(path)))
+}
+
+// ---- The global "open this file" handler ------------------------------------
+//
+// Tools that end in a review (or that show the user a location) need the file
+// open, but the chat must not require the user to have opened it first. One
+// slot holds the sender of the most recently created editor; it answers
+// [`BufferOp::Open`] by opening the path as an unfocused tab. Several editors
+// can exist at once — the newest one takes the slot, and only its own release
+// clears it.
+
+type OpenSlot = (u64, UnboundedSender<BufferRequest>);
+
+fn open_handler_slot() -> &'static Mutex<Option<OpenSlot>> {
+    static SLOT: OnceLock<Mutex<Option<OpenSlot>>> = OnceLock::new();
+    SLOT.get_or_init(Default::default)
+}
+
+static NEXT_OPEN_HANDLER_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_open_handler_id() -> u64 {
+    NEXT_OPEN_HANDLER_ID.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Routes tool "open this file" requests to `sender` until
+/// [`unregister_open_handler`].
+pub(crate) fn register_open_handler(id: u64, sender: UnboundedSender<BufferRequest>) {
+    if let Ok(mut slot) = open_handler_slot().lock() {
+        *slot = Some((id, sender));
+    }
+}
+
+/// Clears the open handler only when it still belongs to `id`: a newer editor
+/// may have taken the slot over, and that one must survive.
+pub(crate) fn unregister_open_handler(id: u64) {
+    if let Ok(mut slot) = open_handler_slot().lock() {
+        if slot.as_ref().is_some_and(|(owner, _)| *owner == id) {
+            *slot = None;
+        }
+    }
+}
+
+/// Asks the editor holding the open handler to open `path` in a tab and waits
+/// for it. When this returns Ok the path has a per-path sender like any file
+/// the user opened, so [`call`] can reach it afterwards.
+fn request_open(path: &Path) -> Result<()> {
+    let sender = open_handler_slot()
+        .lock()
+        .map_err(|_| anyhow!("The editor registry is unavailable."))?
+        .as_ref()
+        .map(|(_, sender)| sender.clone())
+        .ok_or_else(|| {
+            anyhow!(
+                "{} is not open in the code editor, and no editor panel is available to open it.",
+                path.display()
+            )
+        })?;
+    let (reply, answer) = mpsc::channel();
+    sender
+        .unbounded_send(BufferRequest {
+            path: path.to_path_buf(),
+            op: BufferOp::Open,
+            reply,
+        })
+        .map_err(|_| anyhow!("The editor that would open {} was closed.", path.display()))?;
+    answer
+        .recv_timeout(REPLY_TIMEOUT)
+        .map_err(|_| anyhow!("Opening {} in the editor did not finish in time.", path.display()))?
+        .map_err(|message| anyhow!(message))?;
+    Ok(())
+}
+
+/// Makes sure `path` is open — and therefore reachable through [`call`] —
+/// opening it first when it is not. Tools that end in a review use this so a
+/// proposal never requires the user to have the file open already.
+fn ensure_open(path: &Path) -> Result<()> {
+    if is_open(path) {
+        return Ok(());
+    }
+    request_open(path)
+}
+
+/// The chat tools' open-handler slot is process-global; tests that create
+/// editors serialize on this so one test's registration cannot be stolen
+/// mid-request by another's. Poison-tolerant: one failing test must not cascade
+/// into the others. Shared across modules (buffer_tools, lsp) for that reason.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
+    TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Reads a file that is not open in any editor straight from disk. A closed
+/// file has no unsaved edits, so the disk is exactly what the user sees.
+fn read_from_disk(path: &Path) -> Result<String> {
+    if let Some(root) = engine_state::get_project_path() {
+        // Containment mirrors the chat filesystem tools: with a project open,
+        // reads stay inside it. A cloud project follows virtual_fs's own
+        // semantics and skips this check. The root side fails closed — an
+        // unverifiable boundary refuses rather than silently allowing every
+        // path. The file side stays lenient: a path that does not canonicalize
+        // (missing, odd) falls through to the read's own error; with no project
+        // at all any readable path is allowed, matching what the editor opens.
+        let root = PathBuf::from(root);
+        if !vfs::is_cloud_path(&root) {
+            let Ok(canonical_root) = root.canonicalize() else {
+                bail!(
+                    "The open project root ({}) could not be resolved, so reads cannot be \
+                     contained to it; refusing.",
+                    root.display()
+                );
+            };
+            if let Ok(canonical_path) = path.canonicalize() {
+                let path_key = key(&canonical_path);
+                let root_key = key(&canonical_root).trim_end_matches('/').to_owned();
+                if path_key != root_key && !path_key.starts_with(&(root_key + "/")) {
+                    bail!(
+                        "{} is outside the open project ({}), so it cannot be read.",
+                        path.display(),
+                        root.display()
+                    );
+                }
+            }
+        }
+    }
+    vfs::read_to_string(path)
+        .map_err(|error| anyhow!("{} could not be read from disk: {error}", path.display()))
+}
+
 /// Sends `op` to the editor holding `path` and waits for its answer.
 fn call(path: &Path, op: BufferOp) -> Result<Value> {
     let sender = senders()
@@ -139,7 +279,13 @@ fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     let mut paths = map.values().map(|(path, _)| path);
     match (paths.next(), paths.next()) {
         (Some(only), None) => Ok(only.clone()),
-        (None, _) => bail!("No file is open in the code editor."),
+        // Nothing is open: the file the chat is bound to is still a valid
+        // target — reads come from disk and proposals open it first. Only when
+        // there is no bound file either is this an error.
+        (None, _) => ctx
+            .current_file
+            .clone()
+            .ok_or_else(|| anyhow!("No file is open in the code editor.")),
         _ => bail!("Several files are open; pass `path` (see code_editor_list_open_files)."),
     }
 }
@@ -194,7 +340,8 @@ fn registry() -> &'static ToolRegistry {
             .description(
                 "Read a file as the user sees it in the editor, unsaved edits included. Lines \
                  are returned numbered from 1. Pass start_line/end_line to read a range; at most \
-                 2000 lines come back at once.",
+                 2000 lines come back at once. A file that is not open is read from disk instead \
+                 — a closed file has no unsaved edits — and the result says which.",
             )
             .category("code_editor")
             .parameters(json!({
@@ -207,13 +354,23 @@ fn registry() -> &'static ToolRegistry {
             }))
             .handler(|args, ctx| {
                 let path = target(ctx, &args)?;
-                call(
-                    &path,
-                    BufferOp::Read {
-                        start_line: line_arg(&args, "start_line")?,
-                        end_line: line_arg(&args, "end_line")?,
-                    },
-                )
+                let start_line = line_arg(&args, "start_line")?;
+                let end_line = line_arg(&args, "end_line")?;
+                if is_open(&path) {
+                    return call(
+                        &path,
+                        BufferOp::Read {
+                            start_line,
+                            end_line,
+                        },
+                    );
+                }
+                let text = read_from_disk(&path)?;
+                let mut result = read_lines(&text, start_line, end_line);
+                if let Some(object) = result.as_object_mut() {
+                    object.insert("source".into(), json!("disk"));
+                }
+                Ok(result)
             })
             .build());
 
@@ -230,11 +387,27 @@ fn registry() -> &'static ToolRegistry {
         add(DynamicTool::builder("code_editor_get_diagnostics")
             .description(
                 "The current errors and warnings for a file, with line numbers, from every \
-                 language server and compiler that reports on it.",
+                 language server and compiler that reports on it. A file that is not open has no \
+                 servers attached; the answer says so instead of opening it.",
             )
             .category("code_editor")
             .parameters(json!({ "type": "object", "properties": { "path": path_schema() } }))
-            .handler(|args, ctx| call(&target(ctx, &args)?, BufferOp::Diagnostics))
+            .handler(|args, ctx| {
+                let path = target(ctx, &args)?;
+                if !is_open(&path) {
+                    return Ok(json!({
+                        "count": 0,
+                        "diagnostics": [],
+                        "note": format!(
+                            "{} is not open in the code editor; language servers only report on \
+                             open files. Proposing an edit opens it and starts the server, or ask \
+                             the user to open it.",
+                            path.display()
+                        ),
+                    }));
+                }
+                call(&path, BufferOp::Diagnostics)
+            })
             .build());
 
         add(DynamicTool::builder("code_editor_propose_edit")
@@ -275,6 +448,9 @@ fn registry() -> &'static ToolRegistry {
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("`new_text` is required."))?
                     .to_owned();
+                // Open first so the review has a view to land in; validated
+                // arguments above mean a bad proposal never pops a tab.
+                ensure_open(&path)?;
                 call(
                     &path,
                     BufferOp::ProposeEdit {
@@ -290,7 +466,8 @@ fn registry() -> &'static ToolRegistry {
             .description(
                 "Propose a new full content for a file. Like code_editor_propose_edit, the user \
                  reviews it as an inline diff. Use only when most of the file changes; otherwise \
-                 propose targeted edits.",
+                 propose targeted edits. A file that is not open is opened in a tab first so the \
+                 review can be shown; focus is not stolen.",
             )
             .category("code_editor")
             .parameters(json!({
@@ -302,12 +479,14 @@ fn registry() -> &'static ToolRegistry {
                 "required": ["content"]
             }))
             .handler(|args, ctx| {
+                let path = target(ctx, &args)?;
                 let content = args
                     .get("content")
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("`content` is required."))?
                     .to_owned();
-                call(&target(ctx, &args)?, BufferOp::ProposeFile { content })
+                ensure_open(&path)?;
+                call(&path, BufferOp::ProposeFile { content })
             })
             .build());
 
@@ -324,9 +503,11 @@ fn registry() -> &'static ToolRegistry {
                 "required": ["line"]
             }))
             .handler(|args, ctx| {
+                let path = target(ctx, &args)?;
                 let line = line_arg(&args, "line")?.ok_or_else(|| anyhow!("`line` is required."))?;
                 let column = line_arg(&args, "column")?.unwrap_or(1);
-                call(&target(ctx, &args)?, BufferOp::GoTo { line, column })
+                ensure_open(&path)?;
+                call(&path, BufferOp::GoTo { line, column })
             })
             .build());
 
@@ -525,17 +706,54 @@ mod tests {
 
     #[test]
     fn tools_fail_clearly_without_an_editor() {
+        // A closed file is read from disk now, so a missing path fails with the
+        // disk error rather than "not open".
         let error = execute_ai_tool(
             Path::new("/nowhere/never_opened.rs"),
             "code_editor_read",
             json!({ "path": "/nowhere/never_opened.rs" }),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("not open"), "{error}");
+        assert!(
+            error.to_string().contains("could not be read from disk"),
+            "{error}"
+        );
         assert!(ai_tools()
             .iter()
             .any(|tool| tool.name == "code_editor_propose_edit"));
         assert!(capabilities_for_file(Path::new("x.rs")).len() >= 7);
         assert!(capabilities_for_file(Path::new("x.png")).is_empty());
+    }
+
+    #[test]
+    fn closed_files_are_read_from_disk() {
+        let dir = std::env::temp_dir().join(format!("pulsar_ai_tools_{}_disk", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.rs");
+        std::fs::write(&path, "fn a() {}\nfn b() {}\n").unwrap();
+        let result = execute_ai_tool(
+            &path,
+            "code_editor_read",
+            json!({ "path": path.display().to_string(), "start_line": 2 }),
+        )
+        .unwrap();
+        assert_eq!(result["source"], "disk");
+        assert_eq!(result["text"], "    2  fn b() {}\n");
+    }
+
+    #[test]
+    fn diagnostics_for_a_closed_file_explain_themselves() {
+        let dir = std::env::temp_dir().join(format!("pulsar_ai_tools_{}_diag", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.rs");
+        std::fs::write(&path, "fn a() {}\n").unwrap();
+        let result = execute_ai_tool(
+            &path,
+            "code_editor_get_diagnostics",
+            json!({ "path": path.display().to_string() }),
+        )
+        .unwrap();
+        assert_eq!(result["count"], 0);
+        assert!(result["note"].as_str().unwrap().contains("not open"));
     }
 }

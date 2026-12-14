@@ -148,6 +148,9 @@ pub struct TextEditor {
     locations_request: u64,
     /// Where the chat panel's tools reach this editor's documents.
     ai_requests: futures::channel::mpsc::UnboundedSender<BufferRequest>,
+    /// This editor's slot in the chat tools' global open handler; a newer
+    /// editor takes it over, and only its own release clears it.
+    ai_open_handler_id: u64,
 }
 
 impl TextEditor {
@@ -163,6 +166,27 @@ impl TextEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
         settings: plugin_editor_api::EditorSettingsSnapshot,
+    ) -> Self {
+        Self::new_inner(_window, cx, settings, true)
+    }
+
+    /// A diff view: shows historical text under real file names and is normally
+    /// invisible. It must never take part in the chat tools' open routing — a
+    /// proposal opened here would land where the user cannot see or act on it —
+    /// so it does not claim the global open-handler slot.
+    pub fn new_diff_view(
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: plugin_editor_api::EditorSettingsSnapshot,
+    ) -> Self {
+        Self::new_inner(_window, cx, settings, false)
+    }
+
+    fn new_inner(
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: plugin_editor_api::EditorSettingsSnapshot,
+        claim_open_slot: bool,
     ) -> Self {
         let (ai_requests, receiver) = futures::channel::mpsc::unbounded();
         let background = ui_common::code_background::entity(cx);
@@ -191,8 +215,16 @@ impl TextEditor {
             locations: None,
             locations_request: 0,
             ai_requests,
+            ai_open_handler_id: 0,
         };
         editor.serve_ai_requests(receiver, cx);
+        if claim_open_slot {
+            // This editor answers the chat tools' "open this file" requests until
+            // it is released; a newer working editor takes the slot over when one
+            // appears. Diff views never claim it (see [`Self::new_diff_view`]).
+            editor.ai_open_handler_id = ai_tools::next_open_handler_id();
+            ai_tools::register_open_handler(editor.ai_open_handler_id, editor.ai_requests.clone());
+        }
         // Workspace edits reach this editor's buffers.
         lsp::register_editor(cx.entity().downgrade(), cx);
         // The language servers arrive through the plugin API's context.
@@ -288,6 +320,25 @@ impl TextEditor {
             return;
         }
 
+        let content = self.load_into_new_tab(path.clone(), cx);
+        self.focus_current(window, cx);
+        cx.emit(TextEditorEvent::FileOpened { path, content });
+        cx.notify();
+    }
+
+    /// Opens `path` in a new tab without taking focus. The chat tools' open
+    /// handler uses this: it runs on a task with no Window, and an edit
+    /// proposal should not steal the keyboard — its review is revealed by
+    /// scrolling instead.
+    pub fn open_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let content = self.load_into_new_tab(path.clone(), cx);
+        cx.emit(TextEditorEvent::FileOpened { path, content });
+        cx.notify();
+    }
+
+    /// Reads `path` and pushes it as a new tab; returns its content. The
+    /// caller decides what happens around the open (focus, events).
+    fn load_into_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) -> String {
         let content = match vfs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) => {
@@ -299,9 +350,7 @@ impl TextEditor {
         self.push_file(path.clone(), view, cx);
         self.lsp_open_pending(cx);
         self.lsp_check(self.open_files.len() - 1, cx);
-        self.focus_current(window, cx);
-        cx.emit(TextEditorEvent::FileOpened { path, content });
-        cx.notify();
+        content
     }
 
     pub fn load_content_with_diff_highlight(

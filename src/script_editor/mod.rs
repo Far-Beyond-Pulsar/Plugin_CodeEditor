@@ -102,9 +102,11 @@ impl ScriptEditor {
             .clone()
             .with_services(plugin_editor_api::EditorServices::default());
         let text_editor = cx.new(|cx| TextEditor::new_with_settings(window, cx, settings.clone()));
+        // Diff views never claim the chat tools' open-handler slot: a proposal
+        // opened there would land in an invisible dock.
         let diff_before_editor =
-            cx.new(|cx| TextEditor::new_with_settings(window, cx, diff_settings.clone()));
-        let diff_editor = cx.new(|cx| TextEditor::new_with_settings(window, cx, diff_settings));
+            cx.new(|cx| TextEditor::new_diff_view(window, cx, diff_settings.clone()));
+        let diff_editor = cx.new(|cx| TextEditor::new_diff_view(window, cx, diff_settings));
 
         // Its own channel keeps tabs dragged here from landing in other docks.
         let dock_area = cx.new(|cx| {
