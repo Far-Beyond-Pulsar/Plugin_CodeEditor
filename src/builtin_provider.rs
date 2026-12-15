@@ -18,10 +18,17 @@ impl BuiltinEditorProvider for ScriptEditorBuiltinProvider {
         "com.pulsar.script-editor"
     }
 
+    /// The curated base list plus one entry per extension of every language in
+    /// the [`pulsar_language`] registry, so an installed language's files show
+    /// up here without editing this file. Extensions already covered by the
+    /// static entries — and duplicates across languages (first registration
+    /// wins) — are skipped: the plugin manager maps extensions to a single
+    /// type id last-writer-wins, so two definitions sharing an extension would
+    /// silently shadow each other.
     fn file_types(&self) -> Vec<FileTypeDefinition> {
         use serde_json::json;
 
-        vec![
+        let mut types = vec![
             FileTypeDefinition {
                 id: FileTypeId::new("rust_script"),
                 extension: "rs".to_string(),
@@ -113,7 +120,32 @@ impl BuiltinEditorProvider for ScriptEditorBuiltinProvider {
 
                 categories: vec!["Documents".to_string()],
             },
-        ]
+        ];
+
+        let mut seen_extensions: std::collections::HashSet<String> =
+            types.iter().map(|t| t.extension.clone()).collect();
+        for language in pulsar_language::LanguageRegistry::current().all() {
+            for extension in language.file_extensions {
+                if !seen_extensions.insert((*extension).to_string()) {
+                    continue;
+                }
+                types.push(FileTypeDefinition {
+                    id: FileTypeId::new(format!("language_{extension}")),
+                    extension: (*extension).to_string(),
+                    display_name: language.display_name.to_string(),
+                    icon: ui::IconName::Code,
+                    color: gpui::rgb(0x9E9E9E).into(),
+                    structure: FileStructure::Standalone,
+                    default_content: json!(format!("// New {} file\n", language.display_name)),
+                    creation_directory: None,
+                    cook: plugin_editor_api::file_types::copy_file_for_cook,
+
+                    categories: vec!["Scripts".to_string()],
+                });
+            }
+        }
+
+        types
     }
 
     fn editors(&self) -> Vec<EditorMetadata> {
