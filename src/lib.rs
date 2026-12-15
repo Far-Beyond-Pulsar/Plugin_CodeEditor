@@ -21,11 +21,11 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 use gpui::*;
 use plugin_editor_api::*;
-use serde_json::json;
 use std::sync::Arc;
 
 // Script Editor modules
 mod examples;
+mod file_types;
 mod script_editor;
 
 // Re-export main types
@@ -57,115 +57,11 @@ impl EditorPlugin for ScriptEditorPlugin {
     }
 
     fn file_types(&self) -> Vec<FileTypeDefinition> {
-        vec![
-            FileTypeDefinition {
-                id: FileTypeId::new("rust_script"),
-                extension: "rs".to_string(),
-                display_name: "Rust".to_string(),
-                icon: ui::IconName::RustLang,
-                color: gpui::rgb(0xFF5722).into(),
-                structure: FileStructure::Standalone,
-                default_content: json!("// New Rust script\n"),
-                creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
-
-                categories: vec!["Scripts".to_string()],
-            },
-            FileTypeDefinition {
-                id: FileTypeId::new("javascript"),
-                extension: "js".to_string(),
-                display_name: "JavaScript".to_string(),
-                icon: ui::IconName::Code,
-                color: gpui::rgb(0xF7DF1E).into(),
-                structure: FileStructure::Standalone,
-                default_content: json!("// New JavaScript file\n"),
-                creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
-
-                categories: vec!["Scripts".to_string()],
-            },
-            FileTypeDefinition {
-                id: FileTypeId::new("typescript"),
-                extension: "ts".to_string(),
-                display_name: "TypeScript".to_string(),
-                icon: ui::IconName::Code,
-                color: gpui::rgb(0x3178C6).into(),
-                structure: FileStructure::Standalone,
-                default_content: json!("// New TypeScript file\n"),
-                creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
-
-                categories: vec!["Scripts".to_string()],
-            },
-            FileTypeDefinition {
-                id: FileTypeId::new("python"),
-                extension: "py".to_string(),
-                display_name: "Python Script".to_string(),
-                icon: ui::IconName::Code,
-                color: gpui::rgb(0x3776AB).into(),
-                structure: FileStructure::Standalone,
-                default_content: json!("# New Python script\n"),
-                creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
-
-                categories: vec!["Scripts".to_string()],
-            },
-            FileTypeDefinition {
-                id: FileTypeId::new("lua"),
-                extension: "lua".to_string(),
-                display_name: "Lua Script".to_string(),
-                icon: ui::IconName::Code,
-                color: gpui::rgb(0x2196F3).into(),
-                structure: FileStructure::Standalone,
-                default_content: json!("-- New Lua script\n"),
-                creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
-
-                categories: vec!["Scripts".to_string()],
-            },
-            FileTypeDefinition {
-                id: FileTypeId::new("toml"),
-                extension: "toml".to_string(),
-                display_name: "TOML Configuration".to_string(),
-                icon: ui::IconName::Page,
-                color: gpui::rgb(0x9E9E9E).into(),
-                structure: FileStructure::Standalone,
-                default_content: json!("# TOML configuration file\n"),
-                creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
-
-                categories: vec!["Data".to_string()],
-            },
-            FileTypeDefinition {
-                id: FileTypeId::new("markdown"),
-                extension: "md".to_string(),
-                display_name: "Markdown Document".to_string(),
-                icon: ui::IconName::Page,
-                color: gpui::rgb(0xFF5722).into(),
-                structure: FileStructure::Standalone,
-                default_content: json!("# New Document\n"),
-                creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
-
-                categories: vec!["Documents".to_string()],
-            },
-        ]
+        crate::file_types::file_types()
     }
 
     fn editors(&self) -> Vec<EditorMetadata> {
-        vec![EditorMetadata {
-            id: EditorId::new("script-editor"),
-            display_name: "Script Editor".into(),
-            supported_file_types: vec![
-                FileTypeId::new("rust_script"),
-                FileTypeId::new("javascript"),
-                FileTypeId::new("typescript"),
-                FileTypeId::new("python"),
-                FileTypeId::new("lua"),
-                FileTypeId::new("toml"),
-                FileTypeId::new("markdown"),
-            ],
-        }]
+        crate::file_types::editors()
     }
 
     fn on_load(&mut self) {
