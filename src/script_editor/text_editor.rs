@@ -12,6 +12,9 @@
 
 mod buffer_tools;
 mod lsp;
+mod shared;
+#[cfg(test)]
+mod shared_tests;
 
 use super::ai::tools::{self as ai_tools, BufferRequest};
 use engine_fs::virtual_fs as vfs;
@@ -124,7 +127,14 @@ pub struct OpenFile {
     /// The server that claims this file (routed by language and root), once
     /// it has been found; `None` when no server handles the file.
     server: Option<Entity<pulsar_lsp::LanguageServer>>,
+    /// The file's part in a shared editing session.
+    shared: Option<shared::SharedFile>,
+    /// The content was read from disk.
+    loaded: bool,
+    /// Disk content being brought into the view, which leaves it unmodified.
+    reloading: Option<String>,
     _subscription: Subscription,
+    _view_observer: Subscription,
 }
 
 pub struct TextEditor {
@@ -151,6 +161,16 @@ pub struct TextEditor {
     /// This editor's slot in the chat tools' global open handler; a newer
     /// editor takes it over, and only its own release clears it.
     ai_open_handler_id: u64,
+    /// Whether the documents take part in shared sessions (diff views show
+    /// history and do not).
+    shares: bool,
+    /// The session subscribed to, by its id.
+    signal: Option<(u64, Subscription)>,
+    /// The file whose panel has the keyboard.
+    focused: Option<PathBuf>,
+    /// The project root, when it is not the engine's (tests).
+    root_override: Option<String>,
+    _disk_events: Option<Task<()>>,
 }
 
 impl TextEditor {
@@ -216,8 +236,16 @@ impl TextEditor {
             locations_request: 0,
             ai_requests,
             ai_open_handler_id: 0,
+            shares: claim_open_slot,
+            signal: None,
+            focused: None,
+            root_override: None,
+            _disk_events: None,
         };
         editor.serve_ai_requests(receiver, cx);
+        if claim_open_slot {
+            editor.watch_session(cx);
+        }
         if claim_open_slot {
             // This editor answers the chat tools' "open this file" requests until
             // it is released; a newer working editor takes the slot over when one
@@ -259,7 +287,13 @@ impl TextEditor {
         view
     }
 
-    fn push_file(&mut self, path: PathBuf, view: Entity<WgpuiEditorView>, cx: &mut Context<Self>) {
+    fn push_file(
+        &mut self,
+        path: PathBuf,
+        view: Entity<WgpuiEditorView>,
+        loaded: bool,
+        cx: &mut Context<Self>,
+    ) {
         let event_path = path.clone();
         let subscription = cx.subscribe(
             &view,
@@ -267,6 +301,10 @@ impl TextEditor {
                 this.on_editor_event(&event_path, &view, event, cx);
             },
         );
+        let notified_path = path.clone();
+        let view_observer = cx.observe(&view, move |this: &mut Self, _, cx| {
+            this.on_view_notified(&notified_path, cx);
+        });
         ai_tools::register(&path, self.ai_requests.clone());
         self.open_files.push(OpenFile {
             path,
@@ -275,15 +313,20 @@ impl TextEditor {
             version: 1,
             lsp_open: false,
             server: None,
+            shared: None,
+            loaded,
+            reloading: None,
             _subscription: subscription,
+            _view_observer: view_observer,
         });
         self.current_file_index = Some(self.open_files.len() - 1);
+        self.sync_session(cx);
     }
 
     fn on_editor_event(
         &mut self,
         path: &PathBuf,
-        _view: &Entity<WgpuiEditorView>,
+        view: &Entity<WgpuiEditorView>,
         event: &EditorEvent,
         cx: &mut Context<Self>,
     ) {
@@ -294,16 +337,31 @@ impl TextEditor {
             EditorEvent::Changed => {
                 let file = &mut self.open_files[index];
                 let was_modified = file.is_modified;
-                file.is_modified = true;
+                // A shared or reloaded buffer can come to match the disk.
+                let reloaded = file.reloading.take();
+                let saved = file
+                    .shared
+                    .as_ref()
+                    .filter(|state| state.shares_text())
+                    .and_then(|state| state.saved.as_ref())
+                    .or(reloaded.as_ref());
+                file.is_modified = saved.is_none_or(|saved| view.read(cx).text() != *saved);
                 file.version = file.version.saturating_add(1);
+                let is_modified = file.is_modified;
                 // The server is told what changed, not the whole file: the
                 // editor logged the edits and this drains them.
                 self.lsp_sync(index, cx);
                 self.lsp_check(index, cx);
                 // Only the tab's dirty marker depends on this.
-                if !was_modified {
+                if was_modified != is_modified {
                     cx.notify();
                 }
+                self.sync_shared(index, cx);
+                self.publish_selection(index, cx);
+            }
+            EditorEvent::SelectionChanged => {
+                self.publish_selection(index, cx);
+                self.on_lsp_event(index, event, cx);
             }
             EditorEvent::SaveRequested => {
                 self.save_file_at(index, cx);
@@ -339,15 +397,15 @@ impl TextEditor {
     /// Reads `path` and pushes it as a new tab; returns its content. The
     /// caller decides what happens around the open (focus, events).
     fn load_into_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) -> String {
-        let content = match vfs::read_to_string(&path) {
-            Ok(content) => content,
+        let (content, loaded) = match vfs::read_to_string(&path) {
+            Ok(content) => (content, true),
             Err(error) => {
                 tracing::warn!("Could not read {:?}: {}", path, error);
-                String::new()
+                (String::new(), false)
             }
         };
         let view = self.create_view(&path, content.clone(), cx);
-        self.push_file(path.clone(), view, cx);
+        self.push_file(path.clone(), view, loaded, cx);
         self.lsp_open_pending(cx);
         self.lsp_check(self.open_files.len() - 1, cx);
         content
@@ -414,7 +472,7 @@ impl TextEditor {
         } else {
             let view = self.create_view(&path, content, cx);
             view.update(cx, |view, cx| view.set_line_backgrounds(backgrounds, cx));
-            self.push_file(path, view, cx);
+            self.push_file(path, view, true, cx);
         }
         cx.notify();
     }
@@ -428,6 +486,9 @@ impl TextEditor {
         match vfs::write_file(&path, content.as_bytes()) {
             Ok(()) => {
                 self.open_files[index].is_modified = false;
+                if let Some(state) = self.open_files[index].shared.as_mut() {
+                    state.saved = Some(content.clone());
+                }
                 self.lsp_saved(index, &content, cx);
                 cx.emit(TextEditorEvent::FileSaved { path, content });
                 cx.notify();
@@ -454,7 +515,8 @@ impl TextEditor {
         if self.open_files[index].is_modified {
             return;
         }
-        let file = self.open_files.remove(index);
+        let mut file = self.open_files.remove(index);
+        shared::leave(&mut file, cx);
         ai_tools::unregister(&file.path);
         self.lsp_close(&file, cx);
         cx.emit(TextEditorEvent::FileClosed { path: file.path });
@@ -556,7 +618,8 @@ impl TextEditor {
         let Some(index) = self.open_files.iter().position(|file| file.path == path) else {
             return;
         };
-        let file = self.open_files.remove(index);
+        let mut file = self.open_files.remove(index);
+        shared::leave(&mut file, cx);
         ai_tools::unregister(&file.path);
         self.lsp_close(&file, cx);
         cx.emit(TextEditorEvent::FileClosed { path: file.path });

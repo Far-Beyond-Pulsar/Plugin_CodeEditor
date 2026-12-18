@@ -27,6 +27,8 @@ use ui::{
 
 /// The key context of the bars above the text, for Escape.
 const BAR_CONTEXT: &str = "ScriptEditorBar";
+/// The key context added to a panel whose file is shared with a session.
+const SHARED_CONTEXT: &str = "ScriptEditorShared";
 
 /// The editor's key bindings for the commands its menus list. Bindings in
 /// the panel's context run before the text view sees the key.
@@ -46,6 +48,11 @@ pub(crate) fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k ctrl-f", EditorFormatSelection, context),
         KeyBinding::new("ctrl-d", EditorAddNextOccurrence, context),
         KeyBinding::new("ctrl-t", EditorGoToWorkspaceSymbol, context),
+        // In a shared file, undo takes back this participant's own edits only,
+        // so it must not reach the view's history.
+        KeyBinding::new("secondary-z", EditorUndo, Some(SHARED_CONTEXT)),
+        KeyBinding::new("secondary-shift-z", EditorRedo, Some(SHARED_CONTEXT)),
+        KeyBinding::new("secondary-y", EditorRedo, Some(SHARED_CONTEXT)),
         KeyBinding::new("escape", EditorCloseBar, Some(BAR_CONTEXT)),
         KeyBinding::new("alt-c", EditorToggleFindCase, Some(BAR_CONTEXT)),
         KeyBinding::new("alt-w", EditorToggleFindWholeWord, Some(BAR_CONTEXT)),
@@ -132,7 +139,17 @@ impl FilePanel {
         let focus_path = path.clone();
         subscriptions.push(window.on_focus_in(&focus_handle, cx, move |_window, cx| {
             weak_editor
-                .update(cx, |editor, cx| editor.activate_path(&focus_path, cx))
+                .update(cx, |editor, cx| {
+                    editor.activate_path(&focus_path, cx);
+                    editor.set_focused(&focus_path, true, cx);
+                })
+                .ok();
+        }));
+        let weak_editor = text_editor.downgrade();
+        let blur_path = path.clone();
+        subscriptions.push(cx.on_focus_out(&focus_handle, window, move |_, _, _, cx| {
+            weak_editor
+                .update(cx, |editor, cx| editor.set_focused(&blur_path, false, cx))
                 .ok();
         }));
 
@@ -165,6 +182,22 @@ impl FilePanel {
             bar: None,
             assist: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Undo or redo: the session's history for a shared file, else the view's.
+    fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let shared = self.text_editor.upgrade().is_some_and(|editor| {
+            editor.update(cx, |editor, cx| editor.shared_undo(&self.path, redo, cx))
+        });
+        if !shared {
+            self.view.update(cx, |view, cx| {
+                if redo {
+                    view.redo(cx)
+                } else {
+                    view.undo(cx)
+                }
+            });
         }
     }
 
@@ -803,17 +836,21 @@ impl EventEmitter<PanelEvent> for FilePanel {}
 impl Render for FilePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.render_bar(cx);
+        let shared = self
+            .text_editor
+            .upgrade()
+            .is_some_and(|editor| editor.read(cx).is_shared(&self.path, cx));
         v_flex()
             .id("editor-context-area")
             .size_full()
             .bg(cx.theme().background)
-            .key_context("MockacoHost")
-            .on_action(cx.listener(|this, _: &EditorUndo, _, cx| {
-                this.view.update(cx, |view, cx| view.undo(cx))
-            }))
-            .on_action(cx.listener(|this, _: &EditorRedo, _, cx| {
-                this.view.update(cx, |view, cx| view.redo(cx))
-            }))
+            .key_context(if shared {
+                "MockacoHost ScriptEditorShared"
+            } else {
+                "MockacoHost"
+            })
+            .on_action(cx.listener(|this, _: &EditorUndo, _, cx| this.undo(false, cx)))
+            .on_action(cx.listener(|this, _: &EditorRedo, _, cx| this.undo(true, cx)))
             .on_action(cx.listener(|this, _: &EditorCut, _, cx| {
                 this.view.update(cx, |view, cx| view.cut(cx))
             }))
@@ -945,7 +982,14 @@ impl Render for FilePanel {
                     .min_h_0()
                     .relative()
                     .children(ui_common::code_background::layer(cx))
-                    .child(self.view.clone()),
+                    .child(self.view.clone())
+                    .when(shared, |this| {
+                        this.child(super::remote_carets::layer(
+                            self.text_editor.clone(),
+                            self.path.clone(),
+                            self.view.clone(),
+                        ))
+                    }),
             )
             .context_menu(move |menu, _window, _cx| {
                 menu.menu("Undo", Box::new(EditorUndo))

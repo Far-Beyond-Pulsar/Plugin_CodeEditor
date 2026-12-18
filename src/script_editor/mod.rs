@@ -1,5 +1,6 @@
 pub mod ai;
 mod file_explorer;
+mod remote_carets;
 pub mod text_editor;
 mod workspace_panels;
 

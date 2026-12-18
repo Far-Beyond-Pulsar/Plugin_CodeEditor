@@ -28,7 +28,9 @@ plugin_editor_api = { workspace = true, features = ["editor"] }
 # monorepo builds (a git-dep version splits gpui into two crates with
 # incompatible `Window`/`Panel` types: `gpui::Window` vs `gpui::window::Window`).
 gpui-ce = { workspace = true }
-ui      = { workspace = true, features = ["tree-sitter-languages"] }
+ui      = { workspace = true, features = ["tree-sitter-languages", "collab"] }
+# What the person wants drawn of the others in a shared session.
+project_session = { workspace = true }
 wgpui-base = { workspace = true }
 ui_common       = { workspace = true }
 ui_types_common = { workspace = true }
