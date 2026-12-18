@@ -1,7 +1,7 @@
 //! Standalone harness for the Script Editor plugin (runs without the Pulsar engine).
 //!
 //! Usage:
-//!   cargo run --example standalone -- [--fullscreen] [project_dir] [files...]
+//!   cargo run --example code_editor_standalone -- [--fullscreen] [project_dir] [files...]
 //!
 //! Environment:
 //!   RUST_LOG overrides the log filter (defaults to "info").
@@ -18,7 +18,7 @@ const USAGE: &str = "\
 Script Editor standalone harness
 
 USAGE:
-    cargo run --example standalone -- [--fullscreen] [project_dir] [files...]
+    cargo run --example code_editor_standalone -- [--fullscreen] [project_dir] [files...]
 
 ARGS:
     project_dir    Project directory to load (default: current directory)

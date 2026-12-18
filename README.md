@@ -11,7 +11,7 @@ Adds an integrated script editor to Pulsar Engine!
 The standalone test harness lets you iterate on the editor without installing it into Pulsar Engine.
 
 ```sh
-cargo run --example standalone -- <path-to-project> [files...]
+cargo run --example code_editor_standalone -- <path-to-project> [files...]
 ```
 
 This opens a maximized native window hosting the full Script Editor (file explorer + tabs + rust-analyzer LSP if `rust-analyzer` is on your PATH). If no path is given, it defaults to the current directory.
