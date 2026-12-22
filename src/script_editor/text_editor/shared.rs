@@ -306,6 +306,9 @@ impl TextEditor {
     fn on_disk_change(&mut self, index: usize, cx: &mut Context<Self>) {
         let shared = Shared::get(cx);
         let file = &mut self.open_files[index];
+        if file.loading.is_some() {
+            return;
+        }
         let Ok(disk) = vfs::read_to_string(&file.path) else {
             return;
         };

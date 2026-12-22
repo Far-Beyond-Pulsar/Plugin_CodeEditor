@@ -198,6 +198,27 @@ impl ScriptEditor {
     /// A new tab joins the group of the file that was current, so a split
     /// keeps receiving files where the user is working.
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(path, false, window, cx);
+    }
+
+    /// [`Self::open_file`] for a panel being built or restored: the file is
+    /// read off the UI thread.
+    pub fn open_file_deferred(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(path, true, window, cx);
+    }
+
+    fn open_tab(
+        &mut self,
+        path: PathBuf,
+        deferred: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let existing = self
             .file_panels
             .get(&path)
@@ -205,7 +226,11 @@ impl ScriptEditor {
         let target = self.target_tab_panel(cx);
 
         self.text_editor.update(cx, |editor, cx| {
-            editor.open_file(path.clone(), window, cx);
+            if deferred {
+                editor.open_file_deferred(path.clone(), window, cx);
+            } else {
+                editor.open_file(path.clone(), window, cx);
+            }
         });
 
         if let Some(panel) = existing {

@@ -78,7 +78,7 @@ impl EditorPluginEditor for ScriptEditorPlugin {
                     cx.new(|cx| ScriptEditorPanel::new_with_settings(window, cx, settings.clone()));
 
                 panel.update(cx, |editor, ecx| {
-                    editor.open_file(file_path.clone(), window, ecx);
+                    editor.open_file_deferred(file_path.clone(), window, ecx);
                 });
 
                 let panel_arc: Arc<dyn ui::dock::PanelView> = Arc::new(panel.clone());
