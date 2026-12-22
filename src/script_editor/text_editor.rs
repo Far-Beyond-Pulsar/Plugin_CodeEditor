@@ -17,8 +17,8 @@ mod shared;
 mod shared_tests;
 
 use super::ai::tools::{self as ai_tools, BufferRequest};
-use engine_fs::virtual_fs as vfs;
 use editor_task_queue::{TaskDescription, TaskDuration};
+use engine_fs::virtual_fs as vfs;
 use gpui::*;
 use mockaco_diff::DiffRowKind;
 use mockaco_gpui::native::{EditorEvent, WgpuiEditorView};
