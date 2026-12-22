@@ -208,14 +208,14 @@ fn read_from_disk(path: &Path) -> Result<String> {
         // at all any readable path is allowed, matching what the editor opens.
         let root = PathBuf::from(root);
         if !vfs::is_cloud_path(&root) {
-            let Ok(canonical_root) = root.canonicalize() else {
+            let Ok(canonical_root) = vfs::canonicalize(&root) else {
                 bail!(
                     "The open project root ({}) could not be resolved, so reads cannot be \
                      contained to it; refusing.",
                     root.display()
                 );
             };
-            if let Ok(canonical_path) = path.canonicalize() {
+            if let Ok(canonical_path) = vfs::canonicalize(path) {
                 let path_key = key(&canonical_path);
                 let root_key = key(&canonical_root).trim_end_matches('/').to_owned();
                 if path_key != root_key && !path_key.starts_with(&(root_key + "/")) {

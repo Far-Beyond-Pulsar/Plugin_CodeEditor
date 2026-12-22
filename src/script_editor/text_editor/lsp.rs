@@ -140,6 +140,7 @@ impl TextEditor {
                 format!("indexing {:.0}%", progress * 100.0)
             }
             ServerStatus::Ready => "ready".to_owned(),
+            ServerStatus::Degraded(problem) => format!("limited: {problem}"),
             ServerStatus::Error(error) => format!("error: {error}"),
             ServerStatus::Missing(message) => format!("not installed: {message}"),
             ServerStatus::Stopped => "stopped".to_owned(),
@@ -173,6 +174,8 @@ impl TextEditor {
             LanguageServersEvent::Removed(id) => self.lsp_forget_documents(Some(id), cx),
             LanguageServersEvent::Added(_) => self.lsp_open_pending(cx),
         }
+        // The panel prints `lsp_status`, which has just changed.
+        cx.notify();
     }
 
     /// The store changed for one file: every source's diagnostics of it go to
@@ -386,6 +389,9 @@ impl TextEditor {
                 self.lsp_completion(index, *request, *trigger, cx)
             }
             EditorEvent::DefinitionRequested(request) => self.lsp_definition(index, *request, cx),
+            EditorEvent::SignatureHelpRequested(request) => {
+                self.lsp_signature_help(index, *request, cx)
+            }
             EditorEvent::CompletionResolveRequested { request, host_data } => {
                 self.lsp_resolve(index, *request, *host_data, false, cx)
             }
@@ -446,6 +452,30 @@ impl TextEditor {
                 .map(|markdown| HoverContent::from_markdown(&markdown, None));
             let _ = view.update(cx, |view, cx| {
                 view.show_hover(request.id, request.version, content, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn lsp_signature_help(&mut self, index: usize, request: LspRequest, cx: &mut Context<Self>) {
+        let Some((server, view, uri)) = self.lsp_target(index, cx) else {
+            return;
+        };
+        let params = position_params(&uri, request.position);
+        let Ok(response) = server
+            .read(cx)
+            .send_request_async("textDocument/signatureHelp", params)
+        else {
+            return;
+        };
+        cx.spawn(async move |_this, cx| {
+            let Ok(response) = response.recv_async().await else {
+                return;
+            };
+            let content = signature_markdown(&response)
+                .map(|markdown| HoverContent::from_markdown(&markdown, None));
+            let _ = view.update(cx, |view, cx| {
+                view.show_signature_help(request.id, content, cx)
             });
         })
         .detach();
@@ -531,7 +561,7 @@ impl TextEditor {
                 }
             });
             let _ = view.update(cx, |view, cx| {
-                view.show_completions(request.id, request.version, entries, cx)
+                view.show_completions(request.id, entries, cx)
             });
         })
         .detach();
@@ -1563,6 +1593,48 @@ fn sanitize_file_name(name: &str) -> String {
 }
 
 /// The items of a completion response and the menu entries built from them.
+/// The active signature of a `signatureHelp` answer, with the parameter being
+/// written spelled out under it. `None` outside a call.
+fn signature_markdown(response: &Value) -> Option<String> {
+    let result = response.get("result")?;
+    let signatures = result.get("signatures")?.as_array()?;
+    let index = |value: &Value| value.as_u64().map(|i| i as usize);
+    let signature = signatures
+        .get(result.get("activeSignature").and_then(index).unwrap_or(0))
+        .or_else(|| signatures.first())?;
+    let label = signature.get("label")?.as_str()?;
+    let mut markdown = format!("```\n{label}\n```\n");
+
+    let active = signature
+        .get("activeParameter")
+        .or_else(|| result.get("activeParameter"))
+        .and_then(index);
+    let parameter = active.and_then(|i| signature.get("parameters")?.as_array()?.get(i));
+    if let Some(parameter) = parameter {
+        let name = match parameter.get("label") {
+            Some(Value::String(name)) => Some(name.clone()),
+            // Offsets into the signature, in UTF-16 units.
+            Some(Value::Array(ends)) => {
+                let units: Vec<u16> = label.encode_utf16().collect();
+                let start = ends.first().and_then(index)?;
+                let end = ends.get(1).and_then(index)?;
+                units.get(start..end).map(String::from_utf16_lossy)
+            }
+            _ => None,
+        };
+        if let Some(name) = name {
+            markdown.push_str(&format!("\n**`{name}`**\n"));
+        }
+        if let Some(doc) = parameter.get("documentation").and_then(marked) {
+            markdown.push_str(&format!("\n{doc}\n"));
+        }
+    }
+    if let Some(doc) = signature.get("documentation").and_then(marked) {
+        markdown.push_str(&format!("\n{doc}\n"));
+    }
+    Some(markdown)
+}
+
 fn parse_completions(mut response: Value) -> Option<(Arc<Vec<Value>>, Vec<CompletionEntry>)> {
     let items = match response.get_mut("result")?.take() {
         Value::Array(items) => items,
@@ -1586,19 +1658,21 @@ fn completion_entry(item: &Value, host_data: u64) -> Option<CompletionEntry> {
     entry.host_data = host_data;
     entry.kind =
         CompletionKind::from_lsp(item.get("kind").and_then(Value::as_u64).unwrap_or(1) as u32);
+    // `labelDetails.detail` is the signature hint that reads on from the
+    // label; its `description` (the type) stands in for a missing `detail`.
+    let label_details = |key: &str| {
+        item.get("labelDetails")
+            .and_then(|details| details.get(key))
+            .and_then(Value::as_str)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+    };
+    entry.label_detail = label_details("detail");
     entry.detail = item
         .get("detail")
         .and_then(Value::as_str)
-        .map(str::to_owned);
-    // A server's signature hint lives in labelDetails.
-    entry.label_detail = item.get("labelDetails").and_then(|details| {
-        let parts: Vec<&str> = ["detail", "description"]
-            .iter()
-            .filter_map(|key| details.get(key).and_then(Value::as_str))
-            .filter(|part| !part.is_empty())
-            .collect();
-        (!parts.is_empty()).then(|| parts.join(" "))
-    });
+        .map(str::to_owned)
+        .or_else(|| label_details("description"));
     entry.documentation = item.get("documentation").and_then(marked);
     entry.insert_text = item
         .get("textEdit")
@@ -1638,6 +1712,21 @@ mod tests {
     // `super::*` brings in `gpui::*`, whose `test` attribute would shadow the
     // built-in one that `#[gpui::test]` expands to, and recurse.
     use core::prelude::v1::test;
+
+    #[test]
+    fn signature_help_names_the_parameter_being_written() {
+        let response = json!({ "result": {
+            "activeParameter": 1,
+            "signatures": [{
+                "label": "fn add(a: u32, b: u32)",
+                "parameters": [{ "label": [7, 13] }, { "label": [15, 21] }]
+            }]
+        }});
+        let markdown = signature_markdown(&response).unwrap();
+        assert!(markdown.contains("fn add(a: u32, b: u32)"), "{markdown}");
+        assert!(markdown.contains("**`b: u32`**"), "{markdown}");
+        assert_eq!(signature_markdown(&json!({ "result": null })), None);
+    }
     use plugin_editor_api::{EditorServices, EditorSettingsSnapshot};
 
     struct Host;
@@ -1728,7 +1817,8 @@ mod tests {
         assert_eq!(entries[0].host_data, 1);
         assert_eq!(entries[0].insert_text, "push($0)");
         assert!(entries[0].is_snippet && entries[0].deprecated && entries[0].preselect);
-        assert_eq!(entries[0].label_detail.as_deref(), Some("(…) ()"));
+        assert_eq!(entries[0].label_detail.as_deref(), Some("(…)"));
+        assert_eq!(entries[0].detail.as_deref(), Some("()"));
         assert_eq!(entries[1].host_data, 2);
         assert_eq!(entries[1].insert_text, "len");
         assert!(parse_completions(json!({ "result": null })).is_none());
