@@ -73,6 +73,12 @@ impl TextEditor {
             self.open_new_tab(path, cx);
             return Ok(json!({ "opened": true }));
         }
+        // A tool works on the file's text, so it cannot wait for the read.
+        if self.is_loading(&path) {
+            let read = engine_fs::virtual_fs::read_to_string(&path)
+                .map_err(|error| (error.to_string(), true));
+            self.finish_load(&path, read, cx);
+        }
         let view = self
             .view_for(&path)
             .ok_or_else(|| format!("{} is not open.", path.display()))?;

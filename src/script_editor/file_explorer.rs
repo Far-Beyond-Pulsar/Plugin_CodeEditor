@@ -1,3 +1,4 @@
+use editor_task_queue::{TaskDescription, TaskDuration};
 use engine_fs::virtual_fs as vfs;
 use gpui::{actions, prelude::FluentBuilder, *};
 use rust_i18n::t;
@@ -13,6 +14,7 @@ use ui::{
     scroll::Scrollbar,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt,
 };
+use ui_common::in_task::InTask as _;
 
 // Define actions for context menu
 actions!(
@@ -62,6 +64,8 @@ pub struct FileExplorer {
     focus_handle: FocusHandle,
     project_root: Option<PathBuf>,
     file_tree: Vec<FileEntry>,
+    /// The project being listed off the UI thread.
+    listing: Option<Task<()>>,
     /// Flattened list of visible entries (after applying expansion states)
     visible_entries: Vec<usize>, // Indices into file_tree
     expanded_folders: HashMap<PathBuf, bool>,
@@ -93,6 +97,65 @@ pub struct FileExplorer {
     diff_files: HashSet<PathBuf>,
 }
 
+/// The entries of `dir` and of its expanded folders, folders first.
+fn scan_directory(
+    dir: &Path,
+    depth: usize,
+    expanded: &HashMap<PathBuf, bool>,
+    out: &mut Vec<FileEntry>,
+) {
+    if depth > 10 {
+        return;
+    } // Prevent infinite recursion
+
+    let Ok(entries) = vfs::list_dir(dir) else {
+        return;
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+
+    for entry in entries {
+        let path = dir.join(&entry.name);
+        let name = entry.name;
+
+        // Skip hidden files and common ignore patterns
+        if name.starts_with('.') || name == "target" || name == "node_modules" {
+            continue;
+        }
+
+        let file_entry = FileEntry {
+            name,
+            path: path.clone(),
+            is_directory: entry.is_dir,
+            is_expanded: expanded.get(&path).copied().unwrap_or(false),
+            depth,
+        };
+
+        if file_entry.is_directory {
+            dirs.push(file_entry);
+        } else {
+            files.push(file_entry);
+        }
+    }
+
+    // Sort directories and files alphabetically
+    dirs.sort_by(|a, b| a.name.cmp(&b.name));
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+
+    // Add directories first, then files
+    for dir_entry in dirs {
+        let is_expanded = dir_entry.is_expanded;
+        let path = dir_entry.path.clone();
+        out.push(dir_entry);
+
+        if is_expanded {
+            scan_directory(&path, depth + 1, expanded, out);
+        }
+    }
+
+    out.extend(files);
+}
+
 impl FileExplorer {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Escape cancels an active inline rename (the input's own escape handler propagates here)
@@ -106,6 +169,7 @@ impl FileExplorer {
             focus_handle: cx.focus_handle(),
             project_root: None,
             file_tree: Vec::new(),
+            listing: None,
             visible_entries: Vec::new(),
             expanded_folders: HashMap::new(),
             selected_file: None,
@@ -215,12 +279,30 @@ impl FileExplorer {
         self.create_folder_in_directory(path, window, cx);
     }
 
+    /// Show the project at `path`, listed in an editor task.
     pub fn open_project(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
-        if vfs::is_dir(&path) {
-            self.project_root = Some(path.clone());
-            self.refresh_file_tree(cx);
-            cx.notify();
-        }
+        let expanded = self.expanded_folders.clone();
+        self.listing = Some(cx.in_task(
+            TaskDescription::new("List project files", "code editor", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Listing");
+                vfs::is_dir(&path).then(|| {
+                    let mut tree = Vec::new();
+                    scan_directory(&path, 0, &expanded, &mut tree);
+                    (path, tree)
+                })
+            },
+            |this: &mut Self, listed, cx| {
+                this.listing = None;
+                if let Some((root, tree)) = listed {
+                    this.project_root = Some(root);
+                    this.file_tree = tree;
+                    this.rebuild_visible_entries();
+                    cx.notify();
+                }
+            },
+        ));
+        cx.notify();
     }
 
     fn refresh_file_tree(&mut self, _cx: &mut Context<Self>) {
@@ -228,7 +310,7 @@ impl FileExplorer {
         self.visible_entries.clear();
 
         if let Some(root) = self.project_root.clone() {
-            self.scan_directory(&root, 0);
+            scan_directory(&root, 0, &self.expanded_folders, &mut self.file_tree);
             self.rebuild_visible_entries();
         }
 
@@ -275,60 +357,6 @@ impl FileExplorer {
         }
 
         false
-    }
-
-    fn scan_directory(&mut self, dir: &Path, depth: usize) {
-        if depth > 10 {
-            return;
-        } // Prevent infinite recursion
-
-        if let Ok(entries) = vfs::list_dir(dir) {
-            let mut dirs = Vec::new();
-            let mut files = Vec::new();
-
-            for entry in entries {
-                let path = dir.join(&entry.name);
-                let name = entry.name;
-
-                // Skip hidden files and common ignore patterns
-                if name.starts_with('.') || name == "target" || name == "node_modules" {
-                    continue;
-                }
-
-                let file_entry = FileEntry {
-                    name,
-                    path: path.clone(),
-                    is_directory: entry.is_dir,
-                    is_expanded: self.expanded_folders.get(&path).copied().unwrap_or(false),
-                    depth,
-                };
-
-                if file_entry.is_directory {
-                    dirs.push(file_entry);
-                } else {
-                    files.push(file_entry);
-                }
-            }
-
-            // Sort directories and files alphabetically
-            dirs.sort_by(|a, b| a.name.cmp(&b.name));
-            files.sort_by(|a, b| a.name.cmp(&b.name));
-
-            // Add directories first, then files
-            for dir_entry in dirs {
-                let is_expanded = dir_entry.is_expanded;
-                let path = dir_entry.path.clone();
-                self.file_tree.push(dir_entry);
-
-                if is_expanded {
-                    self.scan_directory(&path, depth + 1);
-                }
-            }
-
-            for file_entry in files {
-                self.file_tree.push(file_entry);
-            }
-        }
     }
 
     fn toggle_folder(&mut self, path: &Path, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1173,7 +1201,7 @@ impl Focusable for FileExplorer {
 
 impl Render for FileExplorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let file_tree_empty = self.file_tree.is_empty();
+        let file_tree_empty = self.file_tree.is_empty() && self.listing.is_none();
         let focus_handle = self.focus_handle.clone();
 
         div()
@@ -1378,5 +1406,28 @@ impl Render for FileExplorer {
                         ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn folders_come_first_and_only_expanded_ones_are_entered() {
+        let dir = std::env::temp_dir().join(format!("explorer_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("open/.hidden")).unwrap();
+        std::fs::create_dir_all(dir.join("shut")).unwrap();
+        std::fs::write(dir.join("a.rs"), "").unwrap();
+        std::fs::write(dir.join("open/b.rs"), "").unwrap();
+        std::fs::write(dir.join("shut/c.rs"), "").unwrap();
+
+        let expanded = HashMap::from([(dir.join("open"), true)]);
+        let mut tree = Vec::new();
+        scan_directory(&dir, 0, &expanded, &mut tree);
+        let names: Vec<&str> = tree.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["open", "b.rs", "shut", "a.rs"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -67,7 +67,7 @@ impl BuiltinEditorProvider for ScriptEditorBuiltinProvider {
             if let Some(project_root) = project_root {
                 editor.set_project_path(project_root, window, ecx);
             }
-            editor.open_file(file_path.clone(), window, ecx);
+            editor.open_file_deferred(file_path.clone(), window, ecx);
         });
 
         Ok(Arc::new(panel))

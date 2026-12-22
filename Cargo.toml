@@ -33,6 +33,7 @@ ui      = { workspace = true, features = ["tree-sitter-languages", "collab"] }
 project_session = { workspace = true }
 wgpui-base = { workspace = true }
 ui_common       = { workspace = true }
+editor_task_queue = { workspace = true }
 ui_types_common = { workspace = true }
 
 # Keep Mockaco and WGPUI on the same tree-sitter 0.25-compatible API.

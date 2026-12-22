@@ -17,6 +17,7 @@ mod shared;
 mod shared_tests;
 
 use super::ai::tools::{self as ai_tools, BufferRequest};
+use editor_task_queue::{TaskDescription, TaskDuration};
 use engine_fs::virtual_fs as vfs;
 use gpui::*;
 use mockaco_diff::DiffRowKind;
@@ -28,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use ui::ActiveTheme as _;
 use ui_common::appearance::CodeFont;
+use ui_common::in_task::InTask as _;
 
 actions!(
     mockaco_editor,
@@ -131,6 +133,11 @@ pub struct OpenFile {
     shared: Option<shared::SharedFile>,
     /// The content was read from disk.
     loaded: bool,
+    /// The read under way. The document is not shown, saved, shared or told
+    /// to a language server until it ends.
+    loading: Option<Task<()>>,
+    /// The file is there but could not be read: saving would replace it.
+    unreadable: bool,
     /// Disk content being brought into the view, which leaves it unmodified.
     reloading: Option<String>,
     _subscription: Subscription,
@@ -315,6 +322,8 @@ impl TextEditor {
             server: None,
             shared: None,
             loaded,
+            loading: None,
+            unreadable: false,
             reloading: None,
             _subscription: subscription,
             _view_observer: view_observer,
@@ -381,6 +390,93 @@ impl TextEditor {
         let content = self.load_into_new_tab(path.clone(), cx);
         self.focus_current(window, cx);
         cx.emit(TextEditorEvent::FileOpened { path, content });
+        cx.notify();
+    }
+
+    /// [`Self::open_file`] for a tab being built or restored: the file is read
+    /// in an editor task, and the tab says it is loading until then.
+    pub fn open_file_deferred(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_files.iter().any(|file| file.path == path) {
+            self.open_file(path, window, cx);
+            return;
+        }
+        let view = self.create_view(&path, String::new(), cx);
+        self.push_file(path.clone(), view, false, cx);
+        let index = self.open_files.len() - 1;
+        let read_path = path.clone();
+        self.open_files[index].loading = Some(cx.in_task(
+            TaskDescription::new("Read file", "code editor", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Reading");
+                vfs::read_to_string(&read_path).map_err(|error| {
+                    let there = vfs::exists(&read_path).unwrap_or(true);
+                    (error.to_string(), there)
+                })
+            },
+            move |this: &mut Self, read, cx| this.finish_load(&path, read, cx),
+        ));
+        self.focus_current(window, cx);
+        cx.notify();
+    }
+
+    /// Whether the file at `path` is still being read.
+    pub fn is_loading(&self, path: &std::path::Path) -> bool {
+        self.open_files
+            .iter()
+            .any(|file| file.path == path && file.loading.is_some())
+    }
+
+    /// Put what was read into the document. `Err` is the message and whether
+    /// the file exists.
+    fn finish_load(
+        &mut self,
+        path: &std::path::Path,
+        read: Result<String, (String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.open_files.iter().position(|file| file.path == path) else {
+            return;
+        };
+        let file = &mut self.open_files[index];
+        // Already finished, by a caller that could not wait.
+        let Some(task) = file.loading.take() else {
+            return;
+        };
+        task.detach();
+        let content = match read {
+            Ok(content) => {
+                file.loaded = true;
+                content
+            }
+            Err((error, there)) => {
+                tracing::warn!("Could not read {:?}: {}", path, error);
+                file.unreadable = there;
+                if there {
+                    format!("Could not read this file: {error}")
+                } else {
+                    String::new()
+                }
+            }
+        };
+        // Replaced, not edited: there is nothing to undo back to.
+        file.view
+            .update(cx, |view, cx| view.replace_text(content.clone(), cx));
+        // Whatever reached the hidden view while it was loading is gone.
+        file.is_modified = false;
+        // Join a shared session again, now with the text.
+        shared::leave(file, cx);
+        self.sync_session(cx);
+        self.lsp_open_pending(cx);
+        self.lsp_check(index, cx);
+        cx.emit(TextEditorEvent::FileOpened {
+            path: path.to_path_buf(),
+            content,
+        });
         cx.notify();
     }
 
@@ -481,6 +577,9 @@ impl TextEditor {
         let Some(file) = self.open_files.get(index) else {
             return false;
         };
+        if file.loading.is_some() || file.unreadable {
+            return false;
+        }
         let path = file.path.clone();
         let content = file.view.read(cx).text();
         match vfs::write_file(&path, content.as_bytes()) {

@@ -982,7 +982,23 @@ impl Render for FilePanel {
                     .min_h_0()
                     .relative()
                     .children(ui_common::code_background::layer(cx))
-                    .child(self.view.clone())
+                    .map(|this| {
+                        // Nothing to edit until the file has been read.
+                        let loading = self
+                            .text_editor
+                            .upgrade()
+                            .is_some_and(|editor| editor.read(cx).is_loading(&self.path));
+                        if loading {
+                            this.child(
+                                div()
+                                    .p_4()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Loading\u{2026}"),
+                            )
+                        } else {
+                            this.child(self.view.clone())
+                        }
+                    })
                     .when(shared, |this| {
                         this.child(super::remote_carets::layer(
                             self.text_editor.clone(),

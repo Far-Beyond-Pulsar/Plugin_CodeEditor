@@ -238,6 +238,9 @@ impl TextEditor {
                 self.lsp_refresh_triggers(index, cx);
                 continue;
             }
+            if self.open_files[index].loading.is_some() {
+                continue;
+            }
             let path = self.open_files[index].path.clone();
             let server = match self.open_files[index].server.clone() {
                 Some(server) => Some(server),
