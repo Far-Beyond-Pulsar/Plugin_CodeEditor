@@ -1412,6 +1412,7 @@ impl Render for FileExplorer {
 #[cfg(test)]
 mod listing_tests {
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn folders_come_first_and_only_expanded_ones_are_entered() {
