@@ -466,8 +466,10 @@ impl TextEditor {
         // Replaced, not edited: there is nothing to undo back to.
         file.view
             .update(cx, |view, cx| view.replace_text(content.clone(), cx));
+        // Whatever reached the hidden view while it was loading is gone.
+        file.is_modified = false;
         // Join a shared session again, now with the text.
-        file.shared = None;
+        shared::leave(file, cx);
         self.sync_session(cx);
         self.lsp_open_pending(cx);
         self.lsp_check(index, cx);
