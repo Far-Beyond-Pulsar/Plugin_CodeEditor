@@ -4,17 +4,18 @@ use super::ai::{AssistKind, InlineAssist, InlineAssistEvent};
 use super::text_editor::{
     EditorAddCursorAbove, EditorAddCursorBelow, EditorAddNextOccurrence, EditorAiAsk,
     EditorAiDocument, EditorAiEdit, EditorAiExplain, EditorAiFix, EditorAiTests, EditorCloseBar,
-    EditorCopy, EditorCopyPath, EditorCut, EditorFind, EditorFindNext,
-    EditorFindPrevious, EditorFormatDocument, EditorFormatSelection, EditorGenerateStressFile,
-    EditorGoToDefinition, EditorGoToLine, EditorGoToReferences, EditorGoToSymbol,
-    EditorGoToWorkspaceSymbol, EditorPaste, EditorRedo, EditorRenameSymbol, EditorReplace,
-    EditorSave, EditorSelectAll, EditorServerCommand, EditorToggleFindCase, EditorToggleFindRegex,
-    EditorToggleFindWholeWord, EditorUndo, EditorUnfoldAll, LocationItem, TextEditor,
+    EditorCopy, EditorCopyPath, EditorCut, EditorFind, EditorFindNext, EditorFindPrevious,
+    EditorFormatDocument, EditorFormatSelection, EditorGenerateStressFile, EditorGoToDefinition,
+    EditorGoToLine, EditorGoToReferences, EditorGoToSymbol, EditorGoToWorkspaceSymbol, EditorPaste,
+    EditorRedo, EditorRenameSymbol, EditorReplace, EditorSave, EditorSelectAll,
+    EditorServerCommand, EditorToggleFindCase, EditorToggleFindRegex, EditorToggleFindWholeWord,
+    EditorUndo, EditorUnfoldAll, LocationItem, TextEditor,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use mockaco_core::{CaseSensitivity, SearchQuery};
 use mockaco_gpui::native::{EditorEvent, WgpuiEditorView};
+use rust_i18n::t;
 use std::path::PathBuf;
 use ui::{
     button::{Button, ButtonVariants as _},
@@ -191,13 +192,16 @@ impl FilePanel {
             editor.update(cx, |editor, cx| editor.shared_undo(&self.path, redo, cx))
         });
         if !shared {
-            self.view.update(cx, |view, cx| {
-                if redo {
-                    view.redo(cx)
-                } else {
-                    view.undo(cx)
-                }
-            });
+            self.view.update(
+                cx,
+                |view, cx| {
+                    if redo {
+                        view.redo(cx)
+                    } else {
+                        view.undo(cx)
+                    }
+                },
+            );
         }
     }
 
@@ -282,7 +286,8 @@ impl FilePanel {
         }
 
         let query = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Find");
+            let mut input =
+                InputState::new(window, cx).placeholder(t!("CodeEditor.FindLabel").to_string());
             if let Some(text) = &selected {
                 input.set_value(text.clone(), window, cx);
             }
@@ -320,7 +325,9 @@ impl FilePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Subscription) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("CodeEditor.ReplaceLabel").to_string())
+        });
         let subscription = cx.subscribe_in(
             &input,
             window,
@@ -431,7 +438,8 @@ impl FilePanel {
 
     fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
-            let input = InputState::new(window, cx).placeholder("Line, or line:column");
+            let input = InputState::new(window, cx)
+                .placeholder(t!("CodeEditor.LinePlaceholder").to_string());
             input.focus(window, cx);
             input
         });
@@ -461,7 +469,8 @@ impl FilePanel {
     /// Asks for the new name of the symbol under the caret and renames it.
     fn open_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
-            let input = InputState::new(window, cx).placeholder("New name");
+            let input =
+                InputState::new(window, cx).placeholder(t!("CodeEditor.NewName").to_string());
             input.focus(window, cx);
             input
         });
@@ -519,7 +528,11 @@ impl FilePanel {
     ) {
         self.close_other_bar(cx);
         let filter = cx.new(|cx| {
-            let placeholder = if workspace { "Symbol name" } else { "Filter" };
+            let placeholder = if workspace {
+                t!("CodeEditor.SymbolName").to_string()
+            } else {
+                t!("CodeEditor.Filter").to_string()
+            };
             let mut input = InputState::new(window, cx).placeholder(placeholder);
             if let Some(seed) = seed {
                 input.set_value(seed, window, cx);
@@ -622,10 +635,12 @@ impl FilePanel {
             Bar::Find(find) => {
                 let invalid = find.search_query(cx).error().is_some();
                 let status = match self.view.read(cx).find_status() {
-                    _ if invalid => "Invalid expression".to_owned(),
-                    Some((_, 0)) => "No results".to_owned(),
-                    Some((Some(current), total)) => format!("{} of {total}", current + 1),
-                    Some((None, total)) => format!("{total} found"),
+                    _ if invalid => t!("CodeEditor.InvalidExpression").to_string(),
+                    Some((_, 0)) => t!("CodeEditor.NoResults").to_string(),
+                    Some((Some(current), total)) => {
+                        t!("CodeEditor.MatchOf", current = current + 1, total = total).to_string()
+                    }
+                    Some((None, total)) => t!("CodeEditor.MatchesFound", total = total).to_string(),
                     None => String::new(),
                 };
                 let find_row = h_flex()
@@ -638,7 +653,7 @@ impl FilePanel {
                             .ghost()
                             .xsmall()
                             .selected(find.case_sensitive)
-                            .tooltip("Match Case (Alt+C)")
+                            .tooltip(t!("CodeEditor.MatchCase").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_find(|find| &mut find.case_sensitive, cx)
                             })),
@@ -649,7 +664,7 @@ impl FilePanel {
                             .ghost()
                             .xsmall()
                             .selected(find.whole_word)
-                            .tooltip("Match Whole Word (Alt+W)")
+                            .tooltip(t!("CodeEditor.MatchWholeWord").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_find(|find| &mut find.whole_word, cx)
                             })),
@@ -660,7 +675,7 @@ impl FilePanel {
                             .ghost()
                             .xsmall()
                             .selected(find.regex)
-                            .tooltip("Use Regular Expression (Alt+R)")
+                            .tooltip(t!("CodeEditor.UseRegex").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_find(|find| &mut find.regex, cx)
                             })),
@@ -677,7 +692,7 @@ impl FilePanel {
                             .icon(IconName::ArrowUp)
                             .ghost()
                             .xsmall()
-                            .tooltip("Previous Match (Shift+F3)")
+                            .tooltip(t!("CodeEditor.PreviousMatch").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
                     )
                     .child(
@@ -685,7 +700,7 @@ impl FilePanel {
                             .icon(IconName::ArrowDown)
                             .ghost()
                             .xsmall()
-                            .tooltip("Next Match (F3)")
+                            .tooltip(t!("CodeEditor.NextMatch").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
                     )
                     .child(
@@ -693,7 +708,7 @@ impl FilePanel {
                             .icon(IconName::Close)
                             .ghost()
                             .xsmall()
-                            .tooltip("Close (Escape)")
+                            .tooltip(t!("CodeEditor.CloseEscape").to_string())
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_bar(window, cx)),
                             ),
@@ -705,14 +720,14 @@ impl FilePanel {
                         .child(div().flex_1().child(TextInput::new(input).small()))
                         .child(
                             Button::new("replace-one")
-                                .label("Replace")
+                                .label(t!("CodeEditor.ReplaceLabel").to_string())
                                 .ghost()
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| this.replace_current(cx))),
                         )
                         .child(
                             Button::new("replace-all")
-                                .label("Replace All")
+                                .label(t!("CodeEditor.ReplaceAll").to_string())
                                 .ghost()
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
@@ -724,14 +739,24 @@ impl FilePanel {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().text_xs().text_color(muted).child("Go to Line"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t!("CodeEditor.GoToLine").to_string()),
+                    )
                     .child(div().flex_1().child(TextInput::new(input).small())),
             ),
             Bar::Rename { input, .. } => frame.child(
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().text_xs().text_color(muted).child("Rename Symbol"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(t!("CodeEditor.RenameSymbol").to_string()),
+                    )
                     .child(div().flex_1().child(TextInput::new(input).small())),
             ),
             Bar::Locations { filter, .. } => {
@@ -742,15 +767,17 @@ impl FilePanel {
                     .filter(|list| list.origin == self.path);
                 let title = list
                     .as_ref()
-                    .map(|list| list.title.clone())
+                    .map(|list| location_title(&list.title))
                     .unwrap_or_default();
                 let note = match &list {
-                    Some(list) if list.message.is_some() => list.message.clone(),
+                    Some(list) if list.message.is_some() => {
+                        list.message.as_ref().map(|message| location_note(message))
+                    }
                     Some(list) if list.items.is_none() => {
-                        Some("Asking the language server…".into())
+                        Some(t!("CodeEditor.AskingServer").to_string().into())
                     }
                     Some(list) if list.items.as_ref().is_some_and(Vec::is_empty) => {
-                        Some("Nothing found".into())
+                        Some(t!("CodeEditor.NothingFound").to_string().into())
                     }
                     _ => None,
                 };
@@ -818,6 +845,32 @@ impl FilePanel {
         };
         Some(element.into_any_element())
     }
+}
+
+/// The heading of a list of places, from the title `TextEditor` files it under.
+fn location_title(title: &str) -> SharedString {
+    match title {
+        "References" => t!("CodeEditor.LocationsReferences").to_string().into(),
+        "Symbols" => t!("CodeEditor.LocationsSymbols").to_string().into(),
+        "Workspace Symbols" => t!("CodeEditor.LocationsWorkspaceSymbols")
+            .to_string()
+            .into(),
+        other => other.to_owned().into(),
+    }
+}
+
+/// Why a list of places is empty, as `TextEditor` words it.
+fn location_note(note: &str) -> SharedString {
+    let key = match note {
+        "The file is not open" => "CodeEditor.NoteNotOpen",
+        "No language server for this file" => "CodeEditor.NoteNoServer",
+        "The language server is not ready" => "CodeEditor.NoteServerNotReady",
+        "No caret" => "CodeEditor.NoteNoCaret",
+        "The language server did not take the request" => "CodeEditor.NoteRequestRefused",
+        "Type a name to search the workspace" => "CodeEditor.NoteTypeName",
+        other => return other.to_owned().into(),
+    };
+    t!(key).to_string().into()
 }
 
 /// `line` or `line:column` (1-based; a missing column is 1).
@@ -959,9 +1012,11 @@ impl Render for FilePanel {
                     this.open_workspace_symbols(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &EditorRenameSymbol, window, cx| {
-                this.open_rename(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &EditorRenameSymbol, window, cx| {
+                    this.open_rename(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, action: &EditorServerCommand, _, cx| {
                 let id = action.id.clone();
                 this.with_editor(cx, |editor, path, cx| {
@@ -993,7 +1048,7 @@ impl Render for FilePanel {
                                 div()
                                     .p_4()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("Loading\u{2026}"),
+                                    .child(t!("CodeEditor.LoadingEllipsis").to_string()),
                             )
                         } else {
                             this.child(self.view.clone())
@@ -1008,30 +1063,66 @@ impl Render for FilePanel {
                     }),
             )
             .context_menu(move |menu, _window, _cx| {
-                menu.menu("Undo", Box::new(EditorUndo))
-                    .menu("Redo", Box::new(EditorRedo))
+                menu.menu(t!("CodeEditor.Undo").to_string(), Box::new(EditorUndo))
+                    .menu(t!("CodeEditor.Redo").to_string(), Box::new(EditorRedo))
                     .separator()
-                    .menu("Cut", Box::new(EditorCut))
-                    .menu("Copy", Box::new(EditorCopy))
-                    .menu("Paste", Box::new(EditorPaste))
+                    .menu(t!("CodeEditor.Cut").to_string(), Box::new(EditorCut))
+                    .menu(t!("CodeEditor.Copy").to_string(), Box::new(EditorCopy))
+                    .menu(t!("CodeEditor.Paste").to_string(), Box::new(EditorPaste))
                     .separator()
-                    .menu("Edit with AI…  Ctrl+I", Box::new(EditorAiEdit))
-                    .menu("Fix with AI  Ctrl+.", Box::new(EditorAiFix))
-                    .menu("Ask AI…", Box::new(EditorAiAsk))
-                    .menu("Explain with AI", Box::new(EditorAiExplain))
-                    .menu("Document with AI", Box::new(EditorAiDocument))
-                    .menu("Write Tests with AI", Box::new(EditorAiTests))
+                    .menu(
+                        t!("CodeEditor.EditWithAi").to_string(),
+                        Box::new(EditorAiEdit),
+                    )
+                    .menu(
+                        t!("CodeEditor.FixWithAi").to_string(),
+                        Box::new(EditorAiFix),
+                    )
+                    .menu(t!("CodeEditor.AskAi").to_string(), Box::new(EditorAiAsk))
+                    .menu(
+                        t!("CodeEditor.ExplainWithAi").to_string(),
+                        Box::new(EditorAiExplain),
+                    )
+                    .menu(
+                        t!("CodeEditor.DocumentWithAi").to_string(),
+                        Box::new(EditorAiDocument),
+                    )
+                    .menu(
+                        t!("CodeEditor.WriteTestsWithAi").to_string(),
+                        Box::new(EditorAiTests),
+                    )
                     .separator()
-                    .menu("Go to Definition", Box::new(EditorGoToDefinition))
-                    .menu("Go to References", Box::new(EditorGoToReferences))
-                    .menu("Format Document", Box::new(EditorFormatDocument))
-                    .menu("Format Selection", Box::new(EditorFormatSelection))
+                    .menu(
+                        t!("CodeEditor.GoToDefinition").to_string(),
+                        Box::new(EditorGoToDefinition),
+                    )
+                    .menu(
+                        t!("CodeEditor.GoToReferences").to_string(),
+                        Box::new(EditorGoToReferences),
+                    )
+                    .menu(
+                        t!("CodeEditor.FormatDocument").to_string(),
+                        Box::new(EditorFormatDocument),
+                    )
+                    .menu(
+                        t!("CodeEditor.FormatSelection").to_string(),
+                        Box::new(EditorFormatSelection),
+                    )
                     .separator()
-                    .menu("Select All", Box::new(EditorSelectAll))
-                    .menu("Unfold All", Box::new(EditorUnfoldAll))
+                    .menu(
+                        t!("CodeEditor.SelectAll").to_string(),
+                        Box::new(EditorSelectAll),
+                    )
+                    .menu(
+                        t!("CodeEditor.UnfoldAll").to_string(),
+                        Box::new(EditorUnfoldAll),
+                    )
                     .separator()
-                    .menu("Save", Box::new(EditorSave))
-                    .menu("Copy File Path", Box::new(EditorCopyPath))
+                    .menu(t!("CodeEditor.SaveLabel").to_string(), Box::new(EditorSave))
+                    .menu(
+                        t!("CodeEditor.CopyFilePath").to_string(),
+                        Box::new(EditorCopyPath),
+                    )
             })
     }
 }

@@ -32,3 +32,114 @@ CodeEditor.UnsavedMessage: '%{name} has unsaved changes. Save before closing?'
 CodeEditor.SaveAndClose: Save & Close
 CodeEditor.Discard: Discard
 CodeEditor.Cancel: Cancel
+CodeEditor.MenuFile: File
+CodeEditor.Edit: Edit
+CodeEditor.MenuSelection: Selection
+CodeEditor.MenuView: View
+CodeEditor.MenuGo: Go
+CodeEditor.MenuTools: Tools
+CodeEditor.MenuLanguage: Language
+CodeEditor.SaveLabel: Save
+CodeEditor.CopyFilePath: Copy File Path
+CodeEditor.Undo: Undo
+CodeEditor.Redo: Redo
+CodeEditor.Cut: Cut
+CodeEditor.Copy: Copy
+CodeEditor.Paste: Paste
+CodeEditor.FindLabel: Find
+CodeEditor.ReplaceLabel: Replace
+CodeEditor.FindNext: Find Next
+CodeEditor.FindPrevious: Find Previous
+CodeEditor.FormatDocument: Format Document
+CodeEditor.FormatSelection: Format Selection
+CodeEditor.RenameSymbol: Rename Symbol
+CodeEditor.SelectAll: Select All
+CodeEditor.AddCursorAbove: Add Cursor Above
+CodeEditor.AddCursorBelow: Add Cursor Below
+CodeEditor.AddNextOccurrence: Add Next Occurrence
+CodeEditor.UnfoldAll: Unfold All
+CodeEditor.GoToLineEllipsis: Go to Line…
+CodeEditor.GoToSymbolInFile: Go to Symbol in File…
+CodeEditor.GoToDefinition: Go to Definition
+CodeEditor.GoToReferences: Go to References
+CodeEditor.GoToSymbolInWorkspace: Go to Symbol in Workspace…
+CodeEditor.GenerateStressMenu: Generate 1M-Line Stress File
+CodeEditor.Generating: Generating…
+CodeEditor.GenerateStressButton: Generate 1M-line Rust file
+CodeEditor.SaveDirty: Save •
+CodeEditor.NewFileHere: New File Here
+CodeEditor.NewFolderHere: New Folder Here
+CodeEditor.Delete: Delete
+CodeEditor.CopyPath: Copy Path
+CodeEditor.CopyRelativePath: Copy Relative Path
+CodeEditor.RevealInFileManager: Reveal in File Manager
+CodeEditor.LinePlaceholder: Line, or line:column
+CodeEditor.NewName: New name
+CodeEditor.SymbolName: Symbol name
+CodeEditor.Filter: Filter
+CodeEditor.InvalidExpression: Invalid expression
+CodeEditor.NoResults: No results
+CodeEditor.MatchOf: "%{current} of %{total}"
+CodeEditor.MatchesFound: "%{total} found"
+CodeEditor.MatchCase: Match Case (Alt+C)
+CodeEditor.MatchWholeWord: Match Whole Word (Alt+W)
+CodeEditor.UseRegex: Use Regular Expression (Alt+R)
+CodeEditor.PreviousMatch: Previous Match (Shift+F3)
+CodeEditor.NextMatch: Next Match (F3)
+CodeEditor.CloseEscape: Close (Escape)
+CodeEditor.ReplaceAll: Replace All
+CodeEditor.GoToLine: Go to Line
+CodeEditor.AskingServer: Asking the language server…
+CodeEditor.NothingFound: Nothing found
+CodeEditor.LoadingEllipsis: Loading…
+CodeEditor.EditWithAi: Edit with AI…  Ctrl+I
+CodeEditor.FixWithAi: Fix with AI  Ctrl+.
+CodeEditor.AskAi: Ask AI…
+CodeEditor.ExplainWithAi: Explain with AI
+CodeEditor.DocumentWithAi: Document with AI
+CodeEditor.WriteTestsWithAi: Write Tests with AI
+CodeEditor.LocationsReferences: References
+CodeEditor.LocationsSymbols: Symbols
+CodeEditor.LocationsWorkspaceSymbols: Workspace Symbols
+CodeEditor.NoteNotOpen: The file is not open
+CodeEditor.NoteNoServer: No language server for this file
+CodeEditor.NoteServerNotReady: The language server is not ready
+CodeEditor.NoteNoCaret: No caret
+CodeEditor.NoteRequestRefused: The language server did not take the request
+CodeEditor.NoteTypeName: Type a name to search the workspace
+CodeEditor.AiNoProvider: No AI provider is ready. Choose and set one up in the Agent Chat panel.
+CodeEditor.AiFileChanged: The file changed while the answer was being written. Run it again.
+CodeEditor.AiNoCode: The model returned no code.
+CodeEditor.AiHint: "%{model}  ·  Enter to run  ·  Esc to close"
+CodeEditor.AiHintNoProvider: No AI provider ready - set one up in Agent Chat  ·  Esc to close
+CodeEditor.AiRun: Run
+CodeEditor.AiWorking: "%{kind} - working on it (%{count} characters so far)"
+CodeEditor.AiEditPrompt: Edit prompt
+CodeEditor.Close: Close
+CodeEditor.AiWriting: "%{kind} - writing..."
+CodeEditor.AiFix: Fix
+CodeEditor.AiAsk: Ask
+CodeEditor.AiExplain: Explain
+CodeEditor.AiDocument: Document
+CodeEditor.AiTests: Tests
+CodeEditor.AiEditPlaceholder: Describe the change, e.g. "use early returns"
+CodeEditor.AiFixPlaceholder: What is wrong? (optional - diagnostics are included)
+CodeEditor.AiAskPlaceholder: Ask about this code
+CodeEditor.AiExplainPlaceholder: Anything specific to explain? (optional)
+CodeEditor.AiDocumentPlaceholder: Documentation style or focus (optional)
+CodeEditor.AiTestsPlaceholder: What should the tests cover? (optional)
+CodeEditor.ServerNoFile: "language server: no file"
+CodeEditor.ServerNone: "language server: none for this file"
+CodeEditor.ServerNotStarted: "%{name}: not started"
+CodeEditor.ServerIdle: idle
+CodeEditor.ServerStarting: starting
+CodeEditor.ServerIndexing: indexing %{percent}%
+CodeEditor.ServerReady: ready
+CodeEditor.ServerLimited: "limited: %{problem}"
+CodeEditor.ServerError: "error: %{error}"
+CodeEditor.ServerMissing: "not installed: %{message}"
+CodeEditor.ServerStopped: stopped
+CodeEditor.DocumentSynced: synced
+CodeEditor.DocumentNotSynced: not synced yet
+CodeEditor.ServerStatusLine: "%{name}: %{state}, document %{document}"
+CodeEditor.UnreadableFile: "Could not read this file: %{error}"

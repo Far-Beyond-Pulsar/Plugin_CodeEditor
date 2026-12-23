@@ -21,7 +21,6 @@ use ui::{
     v_flex, ActiveTheme, Disableable as _, Sizable as _, StyledExt,
 };
 
-
 actions!(script_editor, [SaveCurrentFile, CloseCurrentFile]);
 
 /// Mode for the script editor
@@ -699,9 +698,9 @@ impl ScriptEditor {
                     .child(
                         Button::new("generate-stress-file")
                             .label(if generating {
-                                "Generating…"
+                                t!("CodeEditor.Generating").to_string()
                             } else {
-                                "Generate 1M-line Rust file"
+                                t!("CodeEditor.GenerateStressButton").to_string()
                             })
                             .ghost()
                             .small()
@@ -714,7 +713,11 @@ impl ScriptEditor {
                     )
                     .child(
                         Button::new("save-file")
-                            .label(if dirty { "Save •" } else { "Save" })
+                            .label(if dirty {
+                                t!("CodeEditor.SaveDirty").to_string()
+                            } else {
+                                t!("CodeEditor.SaveLabel").to_string()
+                            })
                             .ghost()
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -737,54 +740,116 @@ impl ScriptEditor {
         let open = view_focus.is_some();
         let strip = plugin_editor_api::EditorMenuStrip::new("script-editor-menus")
             .menu(
-                EditorMenu::new("File")
-                    .action_if("Save", EditorSave, open)
-                    .action_if("Copy File Path", EditorCopyPath, open),
-            )
-            .menu(
-                EditorMenu::new("Edit")
-                    .action_if("Undo", EditorUndo, open)
-                    .action_if("Redo", EditorRedo, open)
-                    .separator()
-                    .action_if("Cut", EditorCut, open)
-                    .action_if("Copy", EditorCopy, open)
-                    .action_if("Paste", EditorPaste, open)
-                    .separator()
-                    .action_if("Find", EditorFind, open)
-                    .action_if("Replace", EditorReplace, open)
-                    .action_if("Find Next", EditorFindNext, open)
-                    .action_if("Find Previous", EditorFindPrevious, open)
-                    .separator()
-                    .action_if("Format Document", EditorFormatDocument, open)
-                    .action_if("Format Selection", EditorFormatSelection, open)
-                    .separator()
-                    .action_if("Rename Symbol", EditorRenameSymbol, open),
-            )
-            .menu(
-                EditorMenu::new("Selection")
-                    .action_if("Select All", EditorSelectAll, open)
-                    .separator()
-                    .action_if("Add Cursor Above", EditorAddCursorAbove, open)
-                    .action_if("Add Cursor Below", EditorAddCursorBelow, open)
-                    .action_if("Add Next Occurrence", EditorAddNextOccurrence, open),
-            )
-            .menu(EditorMenu::new("View").action_if("Unfold All", EditorUnfoldAll, open))
-            .menu(
-                EditorMenu::new("Go")
-                    .action_if("Go to Line…", EditorGoToLine, open)
-                    .action_if("Go to Symbol in File…", EditorGoToSymbol, open)
+                EditorMenu::new(t!("CodeEditor.MenuFile").to_string())
+                    .action_if(t!("CodeEditor.SaveLabel").to_string(), EditorSave, open)
                     .action_if(
-                        "Go to Symbol in Workspace…",
+                        t!("CodeEditor.CopyFilePath").to_string(),
+                        EditorCopyPath,
+                        open,
+                    ),
+            )
+            .menu(
+                EditorMenu::new(t!("CodeEditor.Edit").to_string())
+                    .action_if(t!("CodeEditor.Undo").to_string(), EditorUndo, open)
+                    .action_if(t!("CodeEditor.Redo").to_string(), EditorRedo, open)
+                    .separator()
+                    .action_if(t!("CodeEditor.Cut").to_string(), EditorCut, open)
+                    .action_if(t!("CodeEditor.Copy").to_string(), EditorCopy, open)
+                    .action_if(t!("CodeEditor.Paste").to_string(), EditorPaste, open)
+                    .separator()
+                    .action_if(t!("CodeEditor.FindLabel").to_string(), EditorFind, open)
+                    .action_if(
+                        t!("CodeEditor.ReplaceLabel").to_string(),
+                        EditorReplace,
+                        open,
+                    )
+                    .action_if(t!("CodeEditor.FindNext").to_string(), EditorFindNext, open)
+                    .action_if(
+                        t!("CodeEditor.FindPrevious").to_string(),
+                        EditorFindPrevious,
+                        open,
+                    )
+                    .separator()
+                    .action_if(
+                        t!("CodeEditor.FormatDocument").to_string(),
+                        EditorFormatDocument,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.FormatSelection").to_string(),
+                        EditorFormatSelection,
+                        open,
+                    )
+                    .separator()
+                    .action_if(
+                        t!("CodeEditor.RenameSymbol").to_string(),
+                        EditorRenameSymbol,
+                        open,
+                    ),
+            )
+            .menu(
+                EditorMenu::new(t!("CodeEditor.MenuSelection").to_string())
+                    .action_if(
+                        t!("CodeEditor.SelectAll").to_string(),
+                        EditorSelectAll,
+                        open,
+                    )
+                    .separator()
+                    .action_if(
+                        t!("CodeEditor.AddCursorAbove").to_string(),
+                        EditorAddCursorAbove,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.AddCursorBelow").to_string(),
+                        EditorAddCursorBelow,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.AddNextOccurrence").to_string(),
+                        EditorAddNextOccurrence,
+                        open,
+                    ),
+            )
+            .menu(
+                EditorMenu::new(t!("CodeEditor.MenuView").to_string()).action_if(
+                    t!("CodeEditor.UnfoldAll").to_string(),
+                    EditorUnfoldAll,
+                    open,
+                ),
+            )
+            .menu(
+                EditorMenu::new(t!("CodeEditor.MenuGo").to_string())
+                    .action_if(
+                        t!("CodeEditor.GoToLineEllipsis").to_string(),
+                        EditorGoToLine,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.GoToSymbolInFile").to_string(),
+                        EditorGoToSymbol,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.GoToSymbolInWorkspace").to_string(),
                         EditorGoToWorkspaceSymbol,
                         open,
                     )
                     .separator()
-                    .action_if("Go to Definition", EditorGoToDefinition, open)
-                    .action_if("Go to References", EditorGoToReferences, open),
+                    .action_if(
+                        t!("CodeEditor.GoToDefinition").to_string(),
+                        EditorGoToDefinition,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.GoToReferences").to_string(),
+                        EditorGoToReferences,
+                        open,
+                    ),
             )
             .menu(
-                EditorMenu::new("Tools").action_if(
-                    "Generate 1M-Line Stress File",
+                EditorMenu::new(t!("CodeEditor.MenuTools").to_string()).action_if(
+                    t!("CodeEditor.GenerateStressMenu").to_string(),
                     EditorGenerateStressFile,
                     open,
                 ),
@@ -794,13 +859,10 @@ impl ScriptEditor {
         let strip = if commands.is_empty() {
             strip
         } else {
-            let mut language = EditorMenu::new("Language");
+            let mut language = EditorMenu::new(t!("CodeEditor.MenuLanguage").to_string());
             for (id, label) in commands {
-                language = language.action_if(
-                    label,
-                    EditorServerCommand { id: id.to_string() },
-                    open,
-                );
+                language =
+                    language.action_if(label, EditorServerCommand { id: id.to_string() }, open);
             }
             strip.menu(language)
         };
@@ -962,7 +1024,9 @@ impl Render for ScriptEditor {
                                             .border_r_1()
                                             .border_color(cx.theme().border)
                                             .children(ui_common::code_background::layer(cx))
-                                            .children(self.diff_before_editor.read(cx).current_view()),
+                                            .children(
+                                                self.diff_before_editor.read(cx).current_view(),
+                                            ),
                                     ),
                                 )
                                 .child(

@@ -16,6 +16,7 @@ use mockaco_core::DiagnosticSeverity;
 use mockaco_gpui::native::WgpuiEditorView;
 use mockaco_gpui::BlockPlacement;
 use plugin_editor_api::llm;
+use rust_i18n::t;
 use std::path::PathBuf;
 use ui::{
     button::{Button, ButtonVariants as _},
@@ -180,9 +181,7 @@ impl InlineAssist {
             return;
         }
         let Some(model) = llm::editor_llm() else {
-            self.stage = Stage::Failed(
-                "No AI provider is ready. Choose and set one up in the Agent Chat panel.".into(),
-            );
+            self.stage = Stage::Failed(t!("CodeEditor.AiNoProvider").to_string());
             self.refresh(cx);
             return;
         };
@@ -280,14 +279,12 @@ impl InlineAssist {
             return;
         }
         if self.view.read(cx).surface.document().version() != base_version {
-            self.stage = Stage::Failed(
-                "The file changed while the answer was being written. Run it again.".into(),
-            );
+            self.stage = Stage::Failed(t!("CodeEditor.AiFileChanged").to_string());
             self.refresh(cx);
             return;
         }
         let Some(code) = extract_code(reply) else {
-            self.stage = Stage::Failed("The model returned no code.".into());
+            self.stage = Stage::Failed(t!("CodeEditor.AiNoCode").to_string());
             self.refresh(cx);
             return;
         };
@@ -354,7 +351,7 @@ impl Render for InlineAssist {
                     .items_center()
                     .children(AssistKind::ALL.iter().map(|&kind| {
                         Button::new(SharedString::from(format!("assist-{}", kind.label())))
-                            .label(kind.label())
+                            .label(kind.title())
                             .ghost()
                             .xsmall()
                             .selected(self.kind == kind)
@@ -365,19 +362,22 @@ impl Render for InlineAssist {
                 let hint = self
                     .model_label
                     .clone()
-                    .map(|label| format!("{label}  ·  Enter to run  ·  Esc to close"))
-                    .unwrap_or_else(|| {
-                        "No AI provider ready - set one up in Agent Chat  ·  Esc to close".into()
-                    });
+                    .map(|label| t!("CodeEditor.AiHint", model = label).to_string())
+                    .unwrap_or_else(|| t!("CodeEditor.AiHintNoProvider").to_string());
                 frame
                     .child(
                         h_flex()
                             .gap_1()
                             .items_center()
                             .child(div().flex_1().child(TextInput::new(&self.input).small()))
-                            .child(Button::new("assist-run").label("Run").xsmall().on_click(
-                                cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                            )),
+                            .child(
+                                Button::new("assist-run")
+                                    .label(t!("CodeEditor.AiRun").to_string())
+                                    .xsmall()
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                    ),
+                            ),
                     )
                     .child(chips)
                     .child(div().text_xs().text_color(muted).child(hint))
@@ -388,14 +388,19 @@ impl Render for InlineAssist {
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_sm().child(format!(
-                            "{} - working on it ({} characters so far)",
-                            self.kind.label(),
-                            received
-                        )))
+                        .child(
+                            div().text_sm().child(
+                                t!(
+                                    "CodeEditor.AiWorking",
+                                    kind = self.kind.title(),
+                                    count = received
+                                )
+                                .to_string(),
+                            ),
+                        )
                         .child(
                             Button::new("assist-stop")
-                                .label("Cancel")
+                                .label(t!("CodeEditor.Cancel").to_string())
                                 .ghost()
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -414,7 +419,7 @@ impl Render for InlineAssist {
                         .gap_1()
                         .child(
                             Button::new("assist-retry")
-                                .label("Edit prompt")
+                                .label(t!("CodeEditor.AiEditPrompt").to_string())
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.stage = Stage::Input;
@@ -423,7 +428,7 @@ impl Render for InlineAssist {
                         )
                         .child(
                             Button::new("assist-close")
-                                .label("Close")
+                                .label(t!("CodeEditor.Close").to_string())
                                 .ghost()
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -455,13 +460,13 @@ impl Render for InlineAssist {
                             .items_center()
                             .justify_between()
                             .child(div().text_xs().text_color(muted).child(if *streaming {
-                                format!("{} - writing...", self.kind.label())
+                                t!("CodeEditor.AiWriting", kind = self.kind.title()).to_string()
                             } else {
-                                self.kind.label().to_owned()
+                                self.kind.title()
                             }))
                             .child(
                                 Button::new("assist-answer-close")
-                                    .label("Close")
+                                    .label(t!("CodeEditor.Close").to_string())
                                     .ghost()
                                     .xsmall()
                                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),

@@ -220,7 +220,8 @@ impl TextEditor {
         cx.observe(&background, |this: &mut Self, _, cx| {
             this.apply_theme(cx);
             cx.notify();
-        }).detach();
+        })
+        .detach();
         cx.observe_global::<CodeFont>(|this, cx| {
             let font = cx.global::<CodeFont>().clone();
             for file in &this.open_files {
@@ -229,7 +230,8 @@ impl TextEditor {
                     cx.notify();
                 });
             }
-        }).detach();
+        })
+        .detach();
         let mut editor = Self {
             focus_handle: cx.focus_handle(),
             tab_width: settings.integer("tab_width", 4).clamp(1, 16) as usize,
@@ -457,7 +459,7 @@ impl TextEditor {
                 tracing::warn!("Could not read {:?}: {}", path, error);
                 file.unreadable = there;
                 if there {
-                    format!("Could not read this file: {error}")
+                    rust_i18n::t!("CodeEditor.UnreadableFile", error = error).to_string()
                 } else {
                     String::new()
                 }
@@ -989,7 +991,11 @@ fn surface_theme(theme: &ui::Theme, has_background_image: bool) -> SurfaceTheme 
         .map(surface_color_from_hsla)
         .unwrap_or_else(|| surface_color_from_hsla(theme.muted_foreground));
     let background = surface_color_from_hsla(theme.background);
-    let background = if has_background_image { with_alpha(background, 0) } else { background };
+    let background = if has_background_image {
+        with_alpha(background, 0)
+    } else {
+        background
+    };
     SurfaceTheme {
         background,
         gutter_background: background,
