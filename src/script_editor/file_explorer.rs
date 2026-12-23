@@ -1084,30 +1084,30 @@ impl FileExplorer {
                         // File/Folder specific actions
                         if is_directory {
                             menu = menu
-                                .menu("New File Here", Box::new(NewFileHere { path: path_str.clone() }))
-                                .menu("New Folder Here", Box::new(NewFolderHere { path: path_str.clone() }))
+                                .menu(t!("CodeEditor.NewFileHere").to_string(), Box::new(NewFileHere { path: path_str.clone() }))
+                                .menu(t!("CodeEditor.NewFolderHere").to_string(), Box::new(NewFolderHere { path: path_str.clone() }))
                                 .separator();
                         }
 
                         // Common actions
                         menu = menu
-                            .menu("Cut", Box::new(CutFile))
-                            .menu("Copy", Box::new(CopyFile));
+                            .menu(t!("CodeEditor.Cut").to_string(), Box::new(CutFile))
+                            .menu(t!("CodeEditor.Copy").to_string(), Box::new(CopyFile));
 
                         // Paste (only if we have something in clipboard)
                         if has_clipboard {
-                            menu = menu.menu("Paste", Box::new(PasteFile));
+                            menu = menu.menu(t!("CodeEditor.Paste").to_string(), Box::new(PasteFile));
                         }
 
                         menu = menu
                             .separator()
                             .menu(t!("CodeEditor.Rename").to_string(), Box::new(RenameFile))
-                            .menu("Delete", Box::new(DeleteFile))
+                            .menu(t!("CodeEditor.Delete").to_string(), Box::new(DeleteFile))
                             .separator()
-                            .menu("Copy Path", Box::new(CopyFilePath))
-                            .menu("Copy Relative Path", Box::new(CopyRelativePath))
+                            .menu(t!("CodeEditor.CopyPath").to_string(), Box::new(CopyFilePath))
+                            .menu(t!("CodeEditor.CopyRelativePath").to_string(), Box::new(CopyRelativePath))
                             .separator()
-                            .menu("Reveal in File Manager", Box::new(RevealInFileManager));
+                            .menu(t!("CodeEditor.RevealInFileManager").to_string(), Box::new(RevealInFileManager));
 
                         menu
                     }

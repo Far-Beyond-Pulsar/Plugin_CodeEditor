@@ -35,12 +35,12 @@ use mockaco_gpui::intel::{
 };
 use mockaco_gpui::native::{EditorEvent, LspRequest, WgpuiEditorView};
 use mockaco_gpui::{PendingSync, TextChange};
-use pulsar_lsp::{
-    path_key, path_to_uri, uri_to_path, DiagnosticsEvent,
-    DiagnosticsStore, LanguageServer, LanguageServers, LanguageServersEvent, ServerEvent,
-    ServerId, ServerStatus,
-};
 use pulsar_language::{CommandContext, CommandResult};
+use pulsar_lsp::{
+    path_key, path_to_uri, uri_to_path, DiagnosticsEvent, DiagnosticsStore, LanguageServer,
+    LanguageServers, LanguageServersEvent, ServerEvent, ServerId, ServerStatus,
+};
+use rust_i18n::t;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -124,29 +124,45 @@ impl TextEditor {
             return "language servers: not attached to the engine".to_owned();
         };
         let Some(file) = self.current_file() else {
-            return "language server: no file".to_owned();
+            return t!("CodeEditor.ServerNoFile").to_string();
         };
         let Some((_, spec)) = client.servers.read(cx).server_spec_for(&file.path) else {
-            return "language server: none for this file".to_owned();
+            return t!("CodeEditor.ServerNone").to_string();
         };
         let Some(server) = &file.server else {
-            return format!("{}: not started", spec.display_name);
+            return t!("CodeEditor.ServerNotStarted", name = spec.display_name).to_string();
         };
         let server = server.read(cx);
         let state = match server.status() {
-            ServerStatus::Idle => "idle".to_owned(),
-            ServerStatus::Starting => "starting".to_owned(),
-            ServerStatus::Indexing { progress, .. } => {
-                format!("indexing {:.0}%", progress * 100.0)
+            ServerStatus::Idle => t!("CodeEditor.ServerIdle").to_string(),
+            ServerStatus::Starting => t!("CodeEditor.ServerStarting").to_string(),
+            ServerStatus::Indexing { progress, .. } => t!(
+                "CodeEditor.ServerIndexing",
+                percent = format!("{:.0}", progress * 100.0)
+            )
+            .to_string(),
+            ServerStatus::Ready => t!("CodeEditor.ServerReady").to_string(),
+            ServerStatus::Degraded(problem) => {
+                t!("CodeEditor.ServerLimited", problem = problem).to_string()
             }
-            ServerStatus::Ready => "ready".to_owned(),
-            ServerStatus::Degraded(problem) => format!("limited: {problem}"),
-            ServerStatus::Error(error) => format!("error: {error}"),
-            ServerStatus::Missing(message) => format!("not installed: {message}"),
-            ServerStatus::Stopped => "stopped".to_owned(),
+            ServerStatus::Error(error) => t!("CodeEditor.ServerError", error = error).to_string(),
+            ServerStatus::Missing(message) => {
+                t!("CodeEditor.ServerMissing", message = message).to_string()
+            }
+            ServerStatus::Stopped => t!("CodeEditor.ServerStopped").to_string(),
         };
-        let document = if file.lsp_open { "synced" } else { "not synced yet" };
-        format!("{}: {state}, document {document}", spec.display_name)
+        let document = if file.lsp_open {
+            t!("CodeEditor.DocumentSynced")
+        } else {
+            t!("CodeEditor.DocumentNotSynced")
+        };
+        t!(
+            "CodeEditor.ServerStatusLine",
+            name = spec.display_name,
+            state = state,
+            document = document
+        )
+        .to_string()
     }
 
     pub(super) fn servers(&self) -> Option<Entity<LanguageServers>> {
@@ -167,9 +183,9 @@ impl TextEditor {
                 )
                 | ServerEvent::Error(_)
                 | ServerEvent::Stopped(_) => self.lsp_forget_documents(Some(id), cx),
-                ServerEvent::StatusChanged(_) | ServerEvent::Progress { .. } | ServerEvent::Ready => {
-                    self.lsp_open_pending(cx)
-                }
+                ServerEvent::StatusChanged(_)
+                | ServerEvent::Progress { .. }
+                | ServerEvent::Ready => self.lsp_open_pending(cx),
             },
             LanguageServersEvent::Removed(id) => self.lsp_forget_documents(Some(id), cx),
             LanguageServersEvent::Added(_) => self.lsp_open_pending(cx),
@@ -272,7 +288,10 @@ impl TextEditor {
                 Err(error) => {
                     // Not running (yet, or any more): tried again on its next event.
                     self.open_files[index].server = Some(server);
-                    tracing::debug!("language server not ready for {:?}: {error}", path.file_name());
+                    tracing::debug!(
+                        "language server not ready for {:?}: {error}",
+                        path.file_name()
+                    );
                 }
             }
         }
@@ -1139,7 +1158,9 @@ impl TextEditor {
                     }
                     let _ = this.update(cx, |this, cx| {
                         // A scratch file shown before is replaced by the new text.
-                        if let Some(index) = this.open_files.iter().position(|open| open.path == file) {
+                        if let Some(index) =
+                            this.open_files.iter().position(|open| open.path == file)
+                        {
                             this.open_files[index]
                                 .view
                                 .update(cx, |view, cx| view.replace_text(header.clone(), cx));
@@ -1170,7 +1191,10 @@ impl TextEditor {
         };
         let mut params = position_params(&uri, request.position);
         params["newName"] = Value::String(new_name);
-        let Ok(response) = server.read(cx).send_request_async("textDocument/rename", params) else {
+        let Ok(response) = server
+            .read(cx)
+            .send_request_async("textDocument/rename", params)
+        else {
             return;
         };
         cx.spawn(async move |_this, cx| {
@@ -1184,8 +1208,9 @@ impl TextEditor {
             let Some(edit) = response.get("result").filter(|result| !result.is_null()) else {
                 return;
             };
-            let outcome = pulsar_lsp::WorkspaceEdit::from_value(edit)
-                .and_then(|edit| cx.update(|cx| pulsar_lsp::edit::apply_workspace_edit_in_app(&edit, cx)));
+            let outcome = pulsar_lsp::WorkspaceEdit::from_value(edit).and_then(|edit| {
+                cx.update(|cx| pulsar_lsp::edit::apply_workspace_edit_in_app(&edit, cx))
+            });
             match outcome {
                 Ok(applied) => tracing::info!(
                     "renamed: {} buffers, {} files, {} resource operations",

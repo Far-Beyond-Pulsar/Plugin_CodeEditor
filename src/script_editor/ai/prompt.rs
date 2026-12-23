@@ -5,6 +5,7 @@
 //! the file) is unit-tested without a window or a provider.
 
 use plugin_editor_api::llm::{LlmMessage, LlmRequest};
+use rust_i18n::t;
 use std::ops::Range;
 
 /// What the user wants done with the region.
@@ -45,6 +46,19 @@ impl AssistKind {
         }
     }
 
+    /// [`Self::label`] in the current language; the label itself is also the
+    /// button's id.
+    pub fn title(self) -> String {
+        match self {
+            AssistKind::Edit => t!("CodeEditor.Edit").to_string(),
+            AssistKind::Fix => t!("CodeEditor.AiFix").to_string(),
+            AssistKind::Ask => t!("CodeEditor.AiAsk").to_string(),
+            AssistKind::Explain => t!("CodeEditor.AiExplain").to_string(),
+            AssistKind::Document => t!("CodeEditor.AiDocument").to_string(),
+            AssistKind::Tests => t!("CodeEditor.AiTests").to_string(),
+        }
+    }
+
     /// Whether the answer is a rewrite of the region (reviewed as a diff)
     /// rather than prose.
     pub fn edits(self) -> bool {
@@ -56,14 +70,14 @@ impl AssistKind {
         !matches!(self, AssistKind::Edit | AssistKind::Ask)
     }
 
-    pub fn placeholder(self) -> &'static str {
+    pub fn placeholder(self) -> String {
         match self {
-            AssistKind::Edit => "Describe the change, e.g. \"use early returns\"",
-            AssistKind::Fix => "What is wrong? (optional - diagnostics are included)",
-            AssistKind::Ask => "Ask about this code",
-            AssistKind::Explain => "Anything specific to explain? (optional)",
-            AssistKind::Document => "Documentation style or focus (optional)",
-            AssistKind::Tests => "What should the tests cover? (optional)",
+            AssistKind::Edit => t!("CodeEditor.AiEditPlaceholder").to_string(),
+            AssistKind::Fix => t!("CodeEditor.AiFixPlaceholder").to_string(),
+            AssistKind::Ask => t!("CodeEditor.AiAskPlaceholder").to_string(),
+            AssistKind::Explain => t!("CodeEditor.AiExplainPlaceholder").to_string(),
+            AssistKind::Document => t!("CodeEditor.AiDocumentPlaceholder").to_string(),
+            AssistKind::Tests => t!("CodeEditor.AiTestsPlaceholder").to_string(),
         }
     }
 }
