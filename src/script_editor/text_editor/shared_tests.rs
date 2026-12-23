@@ -224,3 +224,26 @@ fn a_remote_save_reloads_a_clean_buffer_and_marks_it_unmodified(cx: &mut TestApp
     w.cx.run_until_parked();
     assert_eq!(w.text(), "!>one\ntwo\n");
 }
+
+#[gpui::test]
+fn a_renamed_file_leaves_its_shared_document_for_the_new_one(cx: &mut TestAppContext) {
+    let _guard = crate::script_editor::ai::tools::lock_tests();
+    let mut w = World::new(cx, "rename", "one\n");
+    let old = field().doc;
+    let new = registry().document_id("src/b.rs").unwrap();
+    w.peer.open_document(old.clone());
+    w.peer.open_document(new.clone());
+    w.start_session();
+    w.type_at(0, 0, ">");
+    assert_eq!(w.peer.peers_in(&old).len(), 1);
+
+    let (from, to) = (w.path.clone(), w.path.with_file_name("b.rs"));
+    std::fs::rename(&from, &to).unwrap();
+    w.cx.update(|_, cx| moves::renamed(&from, &to, cx));
+    w.path = to;
+    w.pump();
+    assert!(w.peer.peers_in(&old).is_empty(), "left the old name");
+    assert_eq!(w.peer.peers_in(&new).len(), 1, "joined under the new one");
+    assert_eq!(w.text(), ">one\n");
+    assert!(w.modified(), "still unsaved");
+}

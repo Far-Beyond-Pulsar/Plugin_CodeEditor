@@ -12,6 +12,9 @@
 
 mod buffer_tools;
 mod lsp;
+mod moves;
+#[cfg(test)]
+mod moves_tests;
 mod shared;
 #[cfg(test)]
 mod shared_tests;
@@ -175,6 +178,8 @@ pub struct TextEditor {
     signal: Option<(u64, Subscription)>,
     /// The file whose panel has the keyboard.
     focused: Option<PathBuf>,
+    /// What renamed and deleted files still have to do (see [`moves`]).
+    moves: moves::Moves,
     /// The project root, when it is not the engine's (tests).
     root_override: Option<String>,
     _disk_events: Option<Task<()>>,
@@ -248,6 +253,7 @@ impl TextEditor {
             shares: claim_open_slot,
             signal: None,
             focused: None,
+            moves: Default::default(),
             root_override: None,
             _disk_events: None,
         };
@@ -303,16 +309,15 @@ impl TextEditor {
         loaded: bool,
         cx: &mut Context<Self>,
     ) {
-        let event_path = path.clone();
+        // By view, not by path: a rename changes the path of an open file.
         let subscription = cx.subscribe(
             &view,
-            move |this: &mut Self, view: Entity<WgpuiEditorView>, event: &EditorEvent, cx| {
-                this.on_editor_event(&event_path, &view, event, cx);
+            |this: &mut Self, view: Entity<WgpuiEditorView>, event: &EditorEvent, cx| {
+                this.on_editor_event(&view, event, cx);
             },
         );
-        let notified_path = path.clone();
-        let view_observer = cx.observe(&view, move |this: &mut Self, _, cx| {
-            this.on_view_notified(&notified_path, cx);
+        let view_observer = cx.observe(&view, |this: &mut Self, view, cx| {
+            this.on_view_notified(view.entity_id(), cx);
         });
         ai_tools::register(&path, self.ai_requests.clone());
         self.open_files.push(OpenFile {
@@ -336,12 +341,11 @@ impl TextEditor {
 
     fn on_editor_event(
         &mut self,
-        path: &PathBuf,
         view: &Entity<WgpuiEditorView>,
         event: &EditorEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.open_files.iter().position(|file| &file.path == path) else {
+        let Some(index) = self.index_of_view(view.entity_id()) else {
             return;
         };
         match event {
@@ -408,10 +412,19 @@ impl TextEditor {
             return;
         }
         let view = self.create_view(&path, String::new(), cx);
-        self.push_file(path.clone(), view, false, cx);
-        let index = self.open_files.len() - 1;
-        let read_path = path.clone();
-        self.open_files[index].loading = Some(cx.in_task(
+        self.push_file(path, view, false, cx);
+        self.start_loading(self.open_files.len() - 1, cx);
+        self.focus_current(window, cx);
+        cx.notify();
+    }
+
+    /// Read file `index` in an editor task. A read already under way is
+    /// dropped: a renamed file is read again under its new name.
+    fn start_loading(&mut self, index: usize, cx: &mut Context<Self>) {
+        let file = &mut self.open_files[index];
+        let read_path = file.path.clone();
+        let view = file.view.entity_id();
+        file.loading = Some(cx.in_task(
             TaskDescription::new("Read file", "code editor", TaskDuration::Short),
             move |ctx| {
                 ctx.set_phase("Reading");
@@ -420,10 +433,8 @@ impl TextEditor {
                     (error.to_string(), there)
                 })
             },
-            move |this: &mut Self, read, cx| this.finish_load(&path, read, cx),
+            move |this: &mut Self, read, cx| this.finish_load(view, read, cx),
         ));
-        self.focus_current(window, cx);
-        cx.notify();
     }
 
     /// Whether the file at `path` is still being read.
@@ -433,15 +444,15 @@ impl TextEditor {
             .any(|file| file.path == path && file.loading.is_some())
     }
 
-    /// Put what was read into the document. `Err` is the message and whether
-    /// the file exists.
+    /// Put what was read into the document shown by `view`. `Err` is the
+    /// message and whether the file exists.
     fn finish_load(
         &mut self,
-        path: &std::path::Path,
+        view: EntityId,
         read: Result<String, (String, bool)>,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.open_files.iter().position(|file| file.path == path) else {
+        let Some(index) = self.index_of_view(view) else {
             return;
         };
         let file = &mut self.open_files[index];
@@ -449,6 +460,7 @@ impl TextEditor {
         let Some(task) = file.loading.take() else {
             return;
         };
+        let path = file.path.clone();
         task.detach();
         let content = match read {
             Ok(content) => {
@@ -475,10 +487,7 @@ impl TextEditor {
         self.sync_session(cx);
         self.lsp_open_pending(cx);
         self.lsp_check(index, cx);
-        cx.emit(TextEditorEvent::FileOpened {
-            path: path.to_path_buf(),
-            content,
-        });
+        cx.emit(TextEditorEvent::FileOpened { path, content });
         cx.notify();
     }
 
@@ -616,18 +625,8 @@ impl TextEditor {
         if self.open_files[index].is_modified {
             return;
         }
-        let mut file = self.open_files.remove(index);
-        shared::leave(&mut file, cx);
-        ai_tools::unregister(&file.path);
-        self.lsp_close(&file, cx);
-        cx.emit(TextEditorEvent::FileClosed { path: file.path });
-        self.current_file_index = if self.open_files.is_empty() {
-            None
-        } else {
-            Some(index.min(self.open_files.len() - 1))
-        };
+        self.close_at(index, cx);
         self.focus_current(window, cx);
-        cx.notify();
     }
 
     /// Moves the caret to a 1-based line/column and centers it.
@@ -716,14 +715,33 @@ impl TextEditor {
     /// Drops the document at `path` (its dock tab was closed) and tells the
     /// language server. Idempotent.
     pub fn close_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let Some(index) = self.open_files.iter().position(|file| file.path == path) else {
-            return;
-        };
+        if let Some(index) = self.open_files.iter().position(|file| file.path == path) {
+            self.close_at(index, cx);
+        }
+    }
+
+    /// [`Self::close_path`] for the document shown by `view`, whatever it is
+    /// called by now.
+    pub(crate) fn close_view(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of_view(view) {
+            self.close_at(index, cx);
+        }
+    }
+
+    fn close_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        let file = self.take_file(index, cx);
+        self.lsp_close(&file, cx);
+    }
+
+    /// Removes file `index`. Its language server still has the document: the
+    /// caller closes it there.
+    fn take_file(&mut self, index: usize, cx: &mut Context<Self>) -> OpenFile {
         let mut file = self.open_files.remove(index);
         shared::leave(&mut file, cx);
         ai_tools::unregister(&file.path);
-        self.lsp_close(&file, cx);
-        cx.emit(TextEditorEvent::FileClosed { path: file.path });
+        cx.emit(TextEditorEvent::FileClosed {
+            path: file.path.clone(),
+        });
         self.current_file_index = match self.current_file_index {
             _ if self.open_files.is_empty() => None,
             Some(current) if current > index => Some(current - 1),
@@ -731,6 +749,20 @@ impl TextEditor {
             None => None,
         };
         cx.notify();
+        file
+    }
+
+    fn index_of_view(&self, view: EntityId) -> Option<usize> {
+        self.open_files
+            .iter()
+            .position(|file| file.view.entity_id() == view)
+    }
+
+    /// The path of the document shown by `view`, if it is still open. A
+    /// rename changes it.
+    pub(crate) fn path_of(&self, view: EntityId) -> Option<PathBuf> {
+        self.index_of_view(view)
+            .map(|index| self.open_files[index].path.clone())
     }
 
     fn current_file(&self) -> Option<&OpenFile> {

@@ -130,36 +130,46 @@ impl FilePanel {
     ) -> Self {
         let mut subscriptions = Vec::new();
 
-        // The dirty marker on the tab follows the document.
-        subscriptions.push(cx.observe(&text_editor, |_, _, cx| cx.notify()));
+        // The dirty marker and the name on the tab follow the document.
+        subscriptions.push(cx.observe(&text_editor, |this: &mut Self, editor, cx| {
+            if let Some(path) = editor.read(cx).path_of(this.document()) {
+                this.path = path;
+            }
+            cx.notify();
+        }));
+        // The document is found by its view: a rename changes its path.
+        let document = view.entity_id();
 
         // Clicking into a split group does not change that group's active tab,
         // so the focused editor is what decides the current document.
         let focus_handle = view.focus_handle(cx);
         let weak_editor = text_editor.downgrade();
-        let focus_path = path.clone();
         subscriptions.push(window.on_focus_in(&focus_handle, cx, move |_window, cx| {
             weak_editor
                 .update(cx, |editor, cx| {
-                    editor.activate_path(&focus_path, cx);
-                    editor.set_focused(&focus_path, true, cx);
+                    if let Some(path) = editor.path_of(document) {
+                        editor.activate_path(&path, cx);
+                        editor.set_focused(&path, true, cx);
+                    }
                 })
                 .ok();
         }));
         let weak_editor = text_editor.downgrade();
-        let blur_path = path.clone();
         subscriptions.push(cx.on_focus_out(&focus_handle, window, move |_, _, _, cx| {
             weak_editor
-                .update(cx, |editor, cx| editor.set_focused(&blur_path, false, cx))
+                .update(cx, |editor, cx| {
+                    if let Some(path) = editor.path_of(document) {
+                        editor.set_focused(&path, false, cx);
+                    }
+                })
                 .ok();
         }));
 
         // The dock drops the panel when its tab is closed, in any group.
         let weak_editor = text_editor.downgrade();
-        let release_path = path.clone();
         subscriptions.push(cx.on_release(move |_this, cx| {
             weak_editor
-                .update(cx, |editor, cx| editor.close_path(&release_path, cx))
+                .update(cx, |editor, cx| editor.close_view(document, cx))
                 .ok();
         }));
 
@@ -184,6 +194,12 @@ impl FilePanel {
             assist: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The view of the document this tab shows, which names it for as long as
+    /// it is open.
+    pub(crate) fn document(&self) -> EntityId {
+        self.view.entity_id()
     }
 
     /// Undo or redo: the session's history for a shared file, else the view's.

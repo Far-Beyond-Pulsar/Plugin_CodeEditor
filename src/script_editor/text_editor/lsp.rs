@@ -362,11 +362,23 @@ impl TextEditor {
 
     /// `file` has just been removed from the editor.
     pub(super) fn lsp_close(&mut self, file: &OpenFile, cx: &mut Context<Self>) {
-        if let (true, Some(server)) = (file.lsp_open, &file.server) {
-            let _ = server.read(cx).did_close_file(&file.path);
+        let server = file.server.as_ref().filter(|_| file.lsp_open);
+        self.lsp_close_document(&file.path, server, cx);
+    }
+
+    /// `path` is no longer open under that name; `server` is the one that has
+    /// it open.
+    pub(super) fn lsp_close_document(
+        &mut self,
+        path: &std::path::Path,
+        server: Option<&Entity<LanguageServer>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(server) = server {
+            let _ = server.read(cx).did_close_file(path);
         }
         if let Some(servers) = self.servers() {
-            servers.update(cx, |servers, cx| servers.forget_source(&file.path, cx));
+            servers.update(cx, |servers, cx| servers.forget_source(path, cx));
         }
     }
 
@@ -859,21 +871,23 @@ impl TextEditor {
             );
         };
         self.show_locations(path, title, Ok(None), cx);
-        let origin = path.to_path_buf();
         let request = self.locations_request;
         cx.spawn(async move |this, cx| {
             let Ok(response) = response.recv_async().await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                // Only the latest request's answer, while its list is shown.
-                let still_asked = this.locations_request == request
-                    && this.locations.as_ref().is_some_and(|list| {
-                        list.origin == origin && list.title == title && list.items.is_none()
-                    });
-                if !still_asked {
+                // Only the latest request's answer, while its list is shown. The
+                // file it was asked from may have been renamed since.
+                let Some(origin) = this
+                    .locations
+                    .as_ref()
+                    .filter(|list| list.title == title && list.items.is_none())
+                    .filter(|_| this.locations_request == request)
+                    .map(|list| list.origin.clone())
+                else {
                     return;
-                }
+                };
                 let result = response.get("result").cloned().unwrap_or(Value::Null);
                 let mut items = parse(&result, &origin);
                 this.fill_previews(&mut items, cx);
@@ -1265,22 +1279,26 @@ pub(super) fn register_editor(editor: WeakEntity<TextEditor>, cx: &mut App) {
     }
 }
 
-fn live_editors(cx: &App) -> Vec<Entity<TextEditor>> {
+pub(super) fn live_editors(cx: &App) -> Vec<Entity<TextEditor>> {
     cx.try_global::<OpenTextEditors>()
         .map(|editors| editors.0.iter().filter_map(WeakEntity::upgrade).collect())
         .unwrap_or_default()
 }
 
-/// The view that has `path` open, in any editor.
-fn view_of(path: &std::path::Path, cx: &App) -> Option<Entity<WgpuiEditorView>> {
+/// The editor and the view that have `path` open.
+fn buffer_of(
+    path: &std::path::Path,
+    cx: &App,
+) -> Option<(Entity<TextEditor>, Entity<WgpuiEditorView>)> {
     let key = path_key(path);
     live_editors(cx).into_iter().find_map(|editor| {
-        editor
+        let view = editor
             .read(cx)
             .open_files
             .iter()
             .find(|file| path_key(&file.path) == key)
-            .map(|file| file.view.clone())
+            .map(|file| file.view.clone())?;
+        Some((editor, view))
     })
 }
 
@@ -1290,7 +1308,7 @@ struct EditorBuffers;
 
 impl pulsar_lsp::BufferEdits<App> for EditorBuffers {
     fn text(&self, path: &std::path::Path, cx: &mut App) -> Option<String> {
-        view_of(path, cx).map(|view| view.read(cx).text())
+        buffer_of(path, cx).map(|(_, view)| view.read(cx).text())
     }
 
     fn apply(
@@ -1299,7 +1317,7 @@ impl pulsar_lsp::BufferEdits<App> for EditorBuffers {
         edits: &[pulsar_lsp::LspTextEdit],
         cx: &mut App,
     ) -> Result<(), String> {
-        let view = view_of(path, cx).ok_or("the file is no longer open")?;
+        let (editor, view) = buffer_of(path, cx).ok_or("the file is no longer open")?;
         let edits = edits
             .iter()
             .map(|edit| PositionEdit {
@@ -1314,8 +1332,25 @@ impl pulsar_lsp::BufferEdits<App> for EditorBuffers {
                 new_text: edit.new_text.clone(),
             })
             .collect();
-        view.update(cx, |view, cx| view.apply_position_edits(edits, cx));
+        let changed = view.update(cx, |view, cx| {
+            let before = view.text();
+            view.apply_position_edits(edits, cx);
+            view.text() != before
+        });
+        // The view says so in an event, which comes after the whole workspace
+        // edit: a rename or delete later in it has to know now.
+        if changed {
+            editor.update(cx, |editor, cx| editor.mark_modified(view.entity_id(), cx));
+        }
         Ok(())
+    }
+
+    fn renamed(&self, from: &std::path::Path, to: &std::path::Path, cx: &mut App) {
+        super::moves::renamed(from, to, cx);
+    }
+
+    fn deleted(&self, path: &std::path::Path, cx: &mut App) {
+        super::moves::deleted(path, cx);
     }
 }
 

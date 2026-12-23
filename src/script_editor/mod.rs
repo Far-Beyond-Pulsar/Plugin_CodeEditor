@@ -1,5 +1,7 @@
 pub mod ai;
 mod file_explorer;
+#[cfg(test)]
+mod follow_tests;
 mod remote_carets;
 pub mod text_editor;
 mod workspace_panels;
@@ -121,8 +123,12 @@ impl ScriptEditor {
         let center = DockItem::tabs(Vec::new(), None, &weak_dock, window, cx);
         dock_area.update(cx, |dock_area, cx| dock_area.set_center(center, window, cx));
 
-        // The toolbar and the tabs' dirty markers follow the documents.
-        cx.observe(&text_editor, |_, _, cx| cx.notify()).detach();
+        // The toolbar, the tabs and their dirty markers follow the documents.
+        cx.observe_in(&text_editor, window, |this: &mut Self, _, window, cx| {
+            this.follow_documents(window, cx);
+            cx.notify();
+        })
+        .detach();
 
         // Forward text editor events; a go-to-definition into another file
         // opens that file in this panel.
@@ -277,6 +283,37 @@ impl ScriptEditor {
         groups.into_iter().next().map(|(_, group)| group)
     }
 
+    /// Bring the tabs in line with the open documents: a renamed one keeps its
+    /// tab under the new path, the tab of one that closed by itself goes.
+    fn follow_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (_, weak) in std::mem::take(&mut self.file_panels) {
+            let Some(panel) = weak.upgrade() else {
+                continue;
+            };
+            let document = panel.read(cx).document();
+            match self.text_editor.read(cx).path_of(document) {
+                Some(path) => {
+                    self.file_panels.insert(path, weak);
+                }
+                None => self.remove_tab(panel, window, cx),
+            }
+        }
+    }
+
+    /// Take `panel`'s tab out of the dock.
+    fn remove_tab(
+        &mut self,
+        panel: Entity<FilePanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let groups = self.dock_area.read(cx).tab_panels(cx);
+        if let Some(group) = Self::group_of(&groups, &panel, cx) {
+            let view: Arc<dyn PanelView> = Arc::new(panel);
+            group.update(cx, |group, cx| group.remove_panel(view, window, cx));
+        }
+    }
+
     fn group_of(
         groups: &[(ui::dock::DockPlacement, Entity<TabPanel>)],
         panel: &Entity<FilePanel>,
@@ -359,11 +396,7 @@ impl ScriptEditor {
         if self.text_editor.read(cx).is_modified(&path) {
             return;
         }
-        let groups = self.dock_area.read(cx).tab_panels(cx);
-        if let Some(group) = Self::group_of(&groups, &panel, cx) {
-            let view: Arc<dyn PanelView> = Arc::new(panel);
-            group.update(cx, |group, cx| group.remove_panel(view, window, cx));
-        }
+        self.remove_tab(panel, window, cx);
         self.file_panels.remove(&path);
         self.text_editor
             .update(cx, |editor, cx| editor.close_path(&path, cx));
