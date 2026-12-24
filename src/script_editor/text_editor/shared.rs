@@ -152,8 +152,8 @@ impl TextEditor {
     }
 
     /// Called when a view repaints its state (a review may have ended).
-    pub(super) fn on_view_notified(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(index) = self.open_files.iter().position(|file| file.path == path) else {
+    pub(super) fn on_view_notified(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of_view(view) else {
             return;
         };
         if self.open_files[index]

@@ -74,10 +74,10 @@ impl TextEditor {
             return Ok(json!({ "opened": true }));
         }
         // A tool works on the file's text, so it cannot wait for the read.
-        if self.is_loading(&path) {
+        if let Some(view) = self.view_for(&path).filter(|_| self.is_loading(&path)) {
             let read = engine_fs::virtual_fs::read_to_string(&path)
                 .map_err(|error| (error.to_string(), true));
-            self.finish_load(&path, read, cx);
+            self.finish_load(view.entity_id(), read, cx);
         }
         let view = self
             .view_for(&path)
