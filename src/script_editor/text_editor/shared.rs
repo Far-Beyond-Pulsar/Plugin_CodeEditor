@@ -80,7 +80,11 @@ impl TextEditor {
             cx.notify();
             return;
         };
-        if self.signal.as_ref().is_none_or(|(id, _)| *id != shared.id()) {
+        if self
+            .signal
+            .as_ref()
+            .is_none_or(|(id, _)| *id != shared.id())
+        {
             let subscription = cx.subscribe(&shared.signal(), |this, _, event, cx| {
                 this.on_share_event(event, cx)
             });
@@ -130,7 +134,9 @@ impl TextEditor {
 
     /// Send what changed here, show what changed there.
     pub(super) fn sync_shared(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(shared) = Shared::get(cx) else { return };
+        let Some(shared) = Shared::get(cx) else {
+            return;
+        };
         let Some(file) = self.open_files.get_mut(index) else {
             return;
         };
@@ -200,7 +206,9 @@ impl TextEditor {
             }
         } else if self.focused.as_deref() == Some(path) {
             self.focused = None;
-            let Some(shared) = Shared::get(cx) else { return };
+            let Some(shared) = Shared::get(cx) else {
+                return;
+            };
             if let Some(field) = self.live_field(path, &shared) {
                 shared.clear_focus(&field, cx);
             }
@@ -209,7 +217,9 @@ impl TextEditor {
 
     /// Show the others where the caret is in the focused file.
     pub(super) fn publish_selection(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(shared) = Shared::get(cx) else { return };
+        let Some(shared) = Shared::get(cx) else {
+            return;
+        };
         let Some(file) = self.open_files.get(index) else {
             return;
         };
@@ -343,7 +353,9 @@ impl TextEditor {
 
 /// Leave the session for a file that is closing.
 pub(super) fn leave(file: &mut OpenFile, cx: &mut App) {
-    let Some(state) = file.shared.take() else { return };
+    let Some(state) = file.shared.take() else {
+        return;
+    };
     let Some(shared) = Shared::get(cx).filter(|shared| shared.id() == state.session) else {
         return;
     };

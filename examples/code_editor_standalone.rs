@@ -8,8 +8,8 @@
 
 use std::path::PathBuf;
 
-use pulsar_lsp::LanguageServers;
 use gpui::*;
+use pulsar_lsp::LanguageServers;
 use script_editor_plugin::{ScriptEditorPanel, TextEditorEvent};
 use tracing_subscriber::EnvFilter;
 use ui::{ActiveTheme as _, Root};
@@ -48,7 +48,9 @@ impl StandaloneApp {
         // The engine's language servers: each file is routed to the server that
         // claims it, started on its first file.
         let servers = cx.new(LanguageServers::new);
-        servers.update(cx, |servers, cx| servers.set_project(project_root.clone(), cx));
+        servers.update(cx, |servers, cx| {
+            servers.set_project(project_root.clone(), cx)
+        });
         editor.update(cx, |editor, cx| {
             editor.set_language_servers(servers, cx);
         });

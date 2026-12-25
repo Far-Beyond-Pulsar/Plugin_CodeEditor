@@ -100,7 +100,9 @@ pub(crate) fn unregister(path: &Path) {
 
 /// Whether any editor currently holds `path` open.
 fn is_open(path: &Path) -> bool {
-    senders().lock().is_ok_and(|map| map.contains_key(&key(path)))
+    senders()
+        .lock()
+        .is_ok_and(|map| map.contains_key(&key(path)))
 }
 
 // ---- The global "open this file" handler ------------------------------------
@@ -168,7 +170,12 @@ fn request_open(path: &Path) -> Result<()> {
         .map_err(|_| anyhow!("The editor that would open {} was closed.", path.display()))?;
     answer
         .recv_timeout(REPLY_TIMEOUT)
-        .map_err(|_| anyhow!("Opening {} in the editor did not finish in time.", path.display()))?
+        .map_err(|_| {
+            anyhow!(
+                "Opening {} in the editor did not finish in time.",
+                path.display()
+            )
+        })?
         .map_err(|message| anyhow!(message))?;
     Ok(())
 }
@@ -192,7 +199,9 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 pub(crate) fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Reads a file that is not open in any editor straight from disk. A closed
