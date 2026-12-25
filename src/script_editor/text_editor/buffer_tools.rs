@@ -219,7 +219,6 @@ mod tests {
 
     const SOURCE: &str = "fn a() {}\nfn b() {}\nfn c() {}\n";
 
-
     fn open_editor<'a>(
         cx: &'a mut TestAppContext,
         name: &str,

@@ -79,7 +79,10 @@ fn shapes(view: &WgpuiEditorView, peer: &PeerCursor) -> Shapes {
     });
     let mut selection = Vec::new();
     let (start, end) = (anchor.min(head), anchor.max(head));
-    let lines = text.byte_to_line(start).ok().zip(text.byte_to_line(end).ok());
+    let lines = text
+        .byte_to_line(start)
+        .ok()
+        .zip(text.byte_to_line(end).ok());
     if let Some((first, last)) = lines.filter(|_| start < end) {
         // Skip to the first line on screen: a selection can be the whole file.
         let above = |line: usize| {
@@ -98,7 +101,8 @@ fn shapes(view: &WgpuiEditorView, peer: &PeerCursor) -> Shapes {
             }
         }
         for line in (low..=last).take(MAX_LINES) {
-            let (Ok(line_start), Ok(line_end)) = (text.line_start(line), text.line_end(line)) else {
+            let (Ok(line_start), Ok(line_end)) = (text.line_start(line), text.line_end(line))
+            else {
                 break;
             };
             let from = start.max(line_start).min(line_end);

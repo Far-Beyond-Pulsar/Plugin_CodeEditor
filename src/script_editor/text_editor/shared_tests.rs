@@ -45,7 +45,8 @@ impl<'a> World<'a> {
     /// An editor with `src/a.rs` open; no session yet.
     fn new(cx: &'a mut TestAppContext, name: &str, content: &str) -> Self {
         cx.update(|cx| ui::init(cx));
-        let root = std::env::temp_dir().join(format!("pulsar_shared_{}_{name}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("pulsar_shared_{}_{name}", std::process::id()));
         std::fs::create_dir_all(root.join("src")).unwrap();
         let path = root.join("src").join("a.rs");
         std::fs::write(&path, content).unwrap();
