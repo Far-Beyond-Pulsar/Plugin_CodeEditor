@@ -1,6 +1,6 @@
-//! Open files that are renamed or deleted under the editor by a workspace edit
-//! (a language server's rename or refactor), which has changed the disk by the
-//! time this is told.
+//! Open files that are renamed or deleted under the editor, by a workspace edit
+//! (a language server's rename or refactor) or in the file explorer, which has
+//! changed the disk by the time this is told.
 //!
 //! A renamed file keeps its view, text, history and unsaved edits under the new
 //! path. A deleted one closes, unless it has unsaved edits: closing such a tab
@@ -29,8 +29,20 @@ pub(super) struct Moves {
     moved: Vec<EntityId>,
 }
 
+/// The open file with unsaved edits that a rename of `from` to `to` would
+/// replace, if there is one: such a rename is to be refused.
+pub(in crate::script_editor) fn unsaved_at(from: &Path, to: &Path, cx: &App) -> Option<PathBuf> {
+    sharing_editors(cx).into_iter().find_map(|editor| {
+        let files = &editor.read(cx).open_files;
+        files
+            .iter()
+            .find(|file| file.is_modified && replaces(from, to, &file.path))
+            .map(|file| file.path.clone())
+    })
+}
+
 /// `from`, a file or a folder, is now `to` on disk.
-pub(super) fn renamed(from: &Path, to: &Path, cx: &mut App) {
+pub(in crate::script_editor) fn renamed(from: &Path, to: &Path, cx: &mut App) {
     let editors = sharing_editors(cx);
     for editor in &editors {
         editor.update(cx, |editor, cx| editor.close_replaced(from, to, cx));
@@ -42,7 +54,7 @@ pub(super) fn renamed(from: &Path, to: &Path, cx: &mut App) {
 }
 
 /// `path`, a file or a folder, is gone from disk.
-pub(super) fn deleted(path: &Path, cx: &mut App) {
+pub(in crate::script_editor) fn deleted(path: &Path, cx: &mut App) {
     for editor in sharing_editors(cx) {
         editor.update(cx, |editor, cx| editor.close_deleted(path, cx));
     }
@@ -79,9 +91,7 @@ impl TextEditor {
     /// Close the files `to` had before the rename: `from` replaced them.
     fn close_replaced(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         for index in (0..self.open_files.len()).rev() {
-            let path = &self.open_files[index].path;
-            // Both hold for a rename that only changes case.
-            if contains(to, path) && !contains(from, path) {
+            if replaces(from, to, &self.open_files[index].path) {
                 self.close_gone(index, cx);
             }
         }
@@ -216,6 +226,12 @@ fn contains(root: &Path, path: &Path) -> bool {
     segments(path)
         .zip(segments(root))
         .is_some_and(|(path, root)| starts_with(&path, &root))
+}
+
+/// Whether a rename of `from` to `to` puts something else at `path`. A rename
+/// that only changes case does not: `path` is then in both.
+fn replaces(from: &Path, to: &Path, path: &Path) -> bool {
+    contains(to, path) && !contains(from, path)
 }
 
 /// What the file `open` is called after `from`, it or a folder it is in, became
