@@ -47,12 +47,12 @@ impl EditorPlugin for ScriptEditorPlugin {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             id: PluginId::new("com.pulsar.script-editor"),
-            name: "Script Editor".into(),
+            name: "Script Editor".to_string(),
             version: env!("CARGO_PKG_VERSION").into(),
             author: "Pulsar Team".into(),
             description:
                 "Professional code editor with LSP support for multiple programming languages"
-                    .into(),
+                    .to_string(),
         }
     }
 
@@ -125,6 +125,8 @@ pulsar_plugins::installed!("pulsar-plugin.toml", build);
 /// feature).
 #[cfg_attr(not(feature = "builtin"), allow(unused_variables))]
 pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // Text registered in English, translated where shown (`locales/`).
+    pulsar_plugins::translations!(p);
     // The icon the editor shows beside this plugin (Extensions window).
     p.add(pulsar_plugins::PluginIcon {
         origin: p.origin(),

@@ -133,7 +133,7 @@ pub(super) fn file_types() -> Vec<FileTypeDefinition> {
 pub(super) fn editors() -> Vec<EditorMetadata> {
     vec![EditorMetadata {
         id: EditorId::new("script-editor"),
-        display_name: "Script Editor".into(),
+        display_name: "Script Editor".to_string(),
         supported_file_types: file_types()
             .into_iter()
             .map(|file_type| file_type.id)
