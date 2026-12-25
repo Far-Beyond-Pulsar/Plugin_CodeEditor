@@ -143,3 +143,9 @@ CodeEditor.DocumentSynced: synced
 CodeEditor.DocumentNotSynced: not synced yet
 CodeEditor.ServerStatusLine: "%{name}: %{state}, document %{document}"
 CodeEditor.UnreadableFile: "Could not read this file: %{error}"
+"Python Script": "Python Script"
+"Lua Script": "Lua Script"
+"TOML Configuration": "TOML Configuration"
+"Markdown Document": "Markdown Document"
+"Script Editor": "Script Editor"
+"Professional code editor with LSP support for multiple programming languages": "Professional code editor with LSP support for multiple programming languages"
