@@ -1,3 +1,4 @@
+use super::text_editor::moves;
 use editor_task_queue::{TaskDescription, TaskDuration};
 use engine_fs::virtual_fs as vfs;
 use gpui::{actions, prelude::FluentBuilder, *};
@@ -15,6 +16,9 @@ use ui::{
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt,
 };
 use ui_common::in_task::InTask as _;
+
+#[cfg(test)]
+mod tests;
 
 // Define actions for context menu
 actions!(
@@ -154,6 +158,22 @@ fn scan_directory(
     }
 
     out.extend(files);
+}
+
+/// Whether `a` and `b` are one file: where names ignore case, `door.rs` finds
+/// itself at `Door.rs`.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((vfs::canonicalize(a), vfs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Why `from` must not be renamed to `to`: it would replace another file, on
+/// disk or with unsaved edits in a tab.
+fn move_refused(from: &Path, to: &Path, cx: &App) -> Option<String> {
+    if let Some(unsaved) = moves::unsaved_at(from, to, cx) {
+        return Some(format!("{} has unsaved changes", unsaved.display()));
+    }
+    let taken = vfs::exists(to).unwrap_or(true) && !same_file(from, to);
+    taken.then(|| format!("{} already exists", to.display()))
 }
 
 impl FileExplorer {
@@ -501,10 +521,13 @@ impl FileExplorer {
 
             match operation {
                 ClipboardOperation::Cut => {
-                    if let Err(e) = vfs::rename(source_path, &dest_path) {
+                    if let Some(reason) = move_refused(source_path, &dest_path, cx) {
+                        tracing::warn!("⚠️ Move refused: {}", reason);
+                    } else if let Err(e) = vfs::rename(source_path, &dest_path) {
                         tracing::error!("Failed to move file: {}", e);
                     } else {
                         tracing::debug!("✓ Moved: {:?} -> {:?}", source_path, dest_path);
+                        moves::renamed(source_path, &dest_path, cx);
                         self.clipboard_path = None;
                         self.clipboard_operation = None;
                         self.refresh_file_tree(cx);
@@ -558,6 +581,7 @@ impl FileExplorer {
         match result {
             Ok(_) => {
                 tracing::debug!("✓ Deleted: {:?}", path);
+                moves::deleted(&path, cx);
                 self.refresh_file_tree(cx);
             }
             Err(e) => {
@@ -663,9 +687,17 @@ impl FileExplorer {
             _ => PathBuf::from(&new_name),
         };
 
+        if let Some(reason) = move_refused(&old_path, &new_path, cx) {
+            self.rename_invalid = true;
+            tracing::warn!("⚠️ Rename refused: {}", reason);
+            cx.notify();
+            return;
+        }
+
         match vfs::rename(&old_path, &new_path) {
             Ok(_) => {
                 tracing::debug!("✓ Renamed: {:?} -> {:?}", old_path, new_path);
+                moves::renamed(&old_path, &new_path, cx);
                 if was_directory {
                     // Keep expansion state under the new folder path
                     if let Some(expanded) = self.expanded_folders.remove(&old_path) {

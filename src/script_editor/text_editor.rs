@@ -12,7 +12,7 @@
 
 mod buffer_tools;
 mod lsp;
-mod moves;
+pub(super) mod moves;
 #[cfg(test)]
 mod moves_tests;
 mod shared;
