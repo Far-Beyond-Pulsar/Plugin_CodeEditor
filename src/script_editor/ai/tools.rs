@@ -75,7 +75,8 @@ fn senders() -> &'static Mutex<Senders> {
 
 /// Paths compare equal across `\` / `/`, the Windows verbatim prefix and, on
 /// Windows, case.
-fn key(path: &Path) -> String {
+pub(crate) fn key(path: &Path) -> String {
+    let path = plugin_editor_api::strip_verbatim(path.to_path_buf());
     let text = path.to_string_lossy().replace('\\', "/");
     let text = text.strip_prefix("//?/").unwrap_or(&text);
     if cfg!(windows) {
@@ -656,6 +657,16 @@ pub(crate) fn selection_json(text: &str, selection: std::ops::Range<usize>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_canonical_path_has_the_key_of_the_plain_one() {
+        for (canonical, plain) in [
+            (r"\\?\C:\Game\a.rs", r"C:\Game\a.rs"),
+            (r"\\?\UNC\server\share\a.rs", r"\\server\share\a.rs"),
+        ] {
+            assert_eq!(key(Path::new(canonical)), key(Path::new(plain)));
+        }
+    }
 
     #[test]
     fn reads_are_numbered_and_bounded() {
