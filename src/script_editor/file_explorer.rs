@@ -448,10 +448,10 @@ impl FileExplorer {
 
     fn create_new_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(root) = &self.project_root {
-            let new_path = root.join("new_file.rs");
+            let new_path = free_name_in(root, "new_file.rs");
 
             // Create the file
-            if let Ok(_) = vfs::write_file(&new_path, b"") {
+            if let Ok(_) = vfs::create_file(&new_path, b"") {
                 self.refresh_file_tree(cx);
                 self.selected_file = Some(new_path);
                 cx.notify();
@@ -534,7 +534,11 @@ impl FileExplorer {
                     }
                 }
                 ClipboardOperation::Copy => {
-                    if vfs::is_dir(source_path) {
+                    let dest_path = free_name_in(&target_dir, file_name);
+                    if target_dir.starts_with(source_path) {
+                        // The copy would be in the folder being copied, without end.
+                        tracing::warn!("⚠️ Cannot paste {:?} into itself", source_path);
+                    } else if vfs::is_dir(source_path) {
                         // Recursive directory copy
                         if let Err(e) = self.copy_dir_recursive(source_path, &dest_path) {
                             tracing::error!("Failed to copy directory: {}", e);
@@ -817,10 +821,10 @@ impl FileExplorer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new_path = dir_path.join("new_file.txt");
+        let new_path = free_name_in(&dir_path, "new_file.txt");
 
         // Create the file
-        if let Ok(_) = vfs::write_file(&new_path, b"") {
+        if let Ok(_) = vfs::create_file(&new_path, b"") {
             self.refresh_file_tree(cx);
             self.selected_file = Some(new_path.clone());
             self.start_rename(new_path, _window, cx);
@@ -1231,6 +1235,23 @@ impl Focusable for FileExplorer {
     }
 }
 
+/// `name` in `folder`, or `<stem> copy[ n].<ext>` there when `name` is taken.
+fn free_name_in(folder: &Path, name: &str) -> PathBuf {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    let copies = (1..).map(|n| match n {
+        1 => format!("{stem} copy{ext}"),
+        n => format!("{stem} copy {n}{ext}"),
+    });
+    std::iter::once(name.to_string())
+        .chain(copies)
+        .map(|name| folder.join(name))
+        .find(|path| !vfs::exists(path).unwrap_or(false))
+        .expect("some copy name is free")
+}
+
 impl Render for FileExplorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let file_tree_empty = self.file_tree.is_empty() && self.listing.is_none();
@@ -1440,6 +1461,9 @@ impl Render for FileExplorer {
             })
     }
 }
+
+#[cfg(test)]
+mod copy_tests;
 
 #[cfg(test)]
 mod listing_tests {

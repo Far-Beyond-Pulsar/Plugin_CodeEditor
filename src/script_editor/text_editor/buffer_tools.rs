@@ -4,12 +4,13 @@
 
 use super::{TextEditor, TextEditorEvent};
 use crate::script_editor::ai::tools::{
-    apply_line_edit, read_lines, selection_json, BufferOp, BufferRequest,
+    apply_line_edit, key, read_lines, selection_json, BufferOp, BufferRequest,
 };
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt as _;
 use gpui::*;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 impl TextEditor {
     /// Starts the loop that answers tool requests on the UI thread.
@@ -43,6 +44,22 @@ impl TextEditor {
         .detach();
     }
 
+    /// `path` as the tab that has the file open spells it. With no such tab,
+    /// how a new one is to spell it: the chat passes canonical paths, which on
+    /// Windows carry a `\\?\` prefix that no other path of the file has, so a
+    /// tab under it would follow no rename and be opened twice.
+    fn path_of_tab(&self, path: PathBuf) -> PathBuf {
+        let wanted = key(&path);
+        let open = self
+            .open_files
+            .iter()
+            .find(|file| key(&file.path) == wanted);
+        match open {
+            Some(file) => file.path.clone(),
+            None => plugin_editor_api::strip_verbatim(path),
+        }
+    }
+
     fn answer_buffer_request(
         &mut self,
         request: BufferRequest,
@@ -65,6 +82,7 @@ impl TextEditor {
                 .collect();
             return Ok(json!({ "files": files }));
         }
+        let path = self.path_of_tab(path);
         if let BufferOp::Open = op {
             // Already open (another tool opened it in the meantime): nothing to do.
             if self.view_for(&path).is_some() {
@@ -207,7 +225,7 @@ mod tests {
     // `super::*` brings in `gpui::*`, whose `test` attribute would shadow the
     // built-in one that `#[gpui::test]` expands to, and recurse.
     use core::prelude::v1::test;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     struct Host;
 
@@ -359,5 +377,49 @@ mod tests {
         assert!(view.read_with(vcx, |view, _| view.is_reviewing()));
         // The file on disk is untouched until the user decides and saves.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
+    }
+
+    /// The chat passes canonical paths, on Windows with a `\\?\` prefix.
+    #[gpui::test]
+    fn a_canonical_path_finds_the_tab_the_user_opened(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (_editor, path, cx) = open_editor(cx, "canonical");
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        let read = run_tool(
+            cx,
+            &canonical,
+            "code_editor_read",
+            json!({ "start_line": 2, "end_line": 2 }),
+        );
+        assert_eq!(read.unwrap()["source"], "buffer");
+    }
+
+    #[gpui::test]
+    fn a_tab_opened_for_the_chat_follows_a_rename(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, path, cx) = open_editor(cx, "chat_tab");
+        // Resolved, so that the paths differ in the prefix alone.
+        let folder = std::fs::canonicalize(path.parent().unwrap()).unwrap();
+        let canonical = folder.join("closed.rs");
+        std::fs::write(&canonical, SOURCE).unwrap();
+        run_tool(
+            cx,
+            &canonical,
+            "code_editor_propose_edit",
+            json!({
+                "path": canonical.to_str(),
+                "start_line": 2,
+                "end_line": 2,
+                "new_text": "fn b() -> u8 { 1 }",
+            }),
+        )
+        .unwrap();
+
+        let old = plugin_editor_api::strip_verbatim(canonical);
+        let new = old.with_file_name("renamed.rs");
+        std::fs::rename(&old, &new).unwrap();
+        cx.update(|_, cx| super::super::moves::renamed(&old, &new, cx));
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.view_for(&new).is_some()));
     }
 }
