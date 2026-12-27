@@ -1161,11 +1161,20 @@ impl TextEditor {
                             sanitize_file_name(&name),
                             command.scratch_extension
                         ));
-                    let written = file
-                        .parent()
-                        .map(engine_fs::virtual_fs::create_dir_all)
-                        .unwrap_or(Ok(()))
-                        .and_then(|_| engine_fs::virtual_fs::write_file(&file, header.as_bytes()));
+                    let target = file.clone();
+                    let contents = header.clone();
+                    let written = cx
+                        .background_executor()
+                        .spawn(async move {
+                            target
+                                .parent()
+                                .map(engine_fs::virtual_fs::create_dir_all)
+                                .unwrap_or(Ok(()))
+                                .and_then(|_| {
+                                    engine_fs::virtual_fs::write_file(&target, contents.as_bytes())
+                                })
+                        })
+                        .await;
                     if let Err(error) = written {
                         tracing::warn!("Could not write the output of {}: {error}", command.label);
                         return;
