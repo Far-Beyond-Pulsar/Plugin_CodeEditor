@@ -221,7 +221,7 @@ impl TextEditor {
 mod tests {
     use super::*;
     use crate::script_editor::ai::tools::execute_ai_tool;
-    use crate::script_editor::ai::tools::lock_tests;
+    use crate::script_editor::ai::tools::{lock_tests, test_project};
     // `super::*` brings in `gpui::*`, whose `test` attribute would shadow the
     // built-in one that `#[gpui::test]` expands to, and recurse.
     use core::prelude::v1::test;
@@ -421,5 +421,197 @@ mod tests {
         cx.update(|_, cx| super::super::moves::renamed(&old, &new, cx));
         cx.run_until_parked();
         assert!(editor.read_with(cx, |editor, _| editor.view_for(&new).is_some()));
+    }
+
+    fn edit_line_two() -> Value {
+        json!({ "start_line": 2, "end_line": 2, "new_text": "fn b() -> u8 { 1 }" })
+    }
+
+    #[gpui::test]
+    fn a_closed_bound_file_wins_over_the_open_one(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "bound_closed");
+        let bound = open.with_file_name("bound.rs");
+        std::fs::write(&bound, "fn x() {}\nfn y() {}\n").unwrap();
+
+        let read = run_tool(cx, &bound, "code_editor_read", json!({})).unwrap();
+        assert_eq!(read["source"], "disk");
+        assert_eq!(read["text"], "    1  fn x() {}\n    2  fn y() {}\n");
+
+        run_tool(cx, &bound, "code_editor_propose_edit", edit_line_two()).unwrap();
+        let view = |path: &Path, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.view_for(path).unwrap())
+        };
+        let (bound, open) = (view(&bound, cx), view(&open, cx));
+        assert!(bound.read_with(cx, |view, _| view.is_reviewing()));
+        assert!(!open.read_with(cx, |view, _| view.is_reviewing()));
+        assert_eq!(open.read_with(cx, |view, _| view.text()), SOURCE);
+    }
+
+    #[gpui::test]
+    fn a_missing_bound_file_is_not_replaced_by_the_open_one(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "bound_missing");
+        let missing = open.with_file_name("missing.rs");
+        let read = run_tool(cx, &missing, "code_editor_read", json!({}));
+        assert!(read.unwrap_err().contains("could not be read from disk"));
+        let edit = run_tool(cx, &missing, "code_editor_propose_edit", edit_line_two());
+        assert!(edit.unwrap_err().contains("code_editor_replace_file"));
+        assert!(editor.read_with(cx, |editor, _| editor.view_for(&missing).is_none()));
+    }
+
+    /// Opened, it would show as an empty document, and saving that loses it.
+    #[gpui::test]
+    fn a_bound_file_that_is_not_text_is_not_opened(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "bound_binary");
+        let binary = open.with_file_name("binary.rs");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+        for (tool, args) in [
+            ("code_editor_replace_file", json!({ "content": "x" })),
+            ("code_editor_go_to", json!({ "line": 1 })),
+        ] {
+            let error = run_tool(cx, &binary, tool, args).unwrap_err();
+            assert!(error.contains("was not opened"), "{tool}: {error}");
+        }
+        assert!(editor.read_with(cx, |editor, _| editor.view_for(&binary).is_none()));
+    }
+
+    #[gpui::test]
+    fn a_refused_edit_does_not_open_the_bound_file(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "bound_refused");
+        let bound = open.with_file_name("bound.rs");
+        std::fs::write(&bound, SOURCE).unwrap();
+        let args = json!({ "start_line": 2, "end_line": 40, "new_text": "x" });
+        let error = run_tool(cx, &bound, "code_editor_propose_edit", args).unwrap_err();
+        assert!(error.contains("past the end"), "{error}");
+        assert!(editor.read_with(cx, |editor, _| editor.view_for(&bound).is_none()));
+    }
+
+    /// As through a junction or link: one file, two spellings.
+    #[gpui::test]
+    fn a_bound_file_open_under_another_spelling_is_that_tab(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (_editor, open, cx) = open_editor(cx, "bound_spelling");
+        let folder = open.with_file_name("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let bound = folder.join("..").join("sample.rs");
+        let read = run_tool(cx, &bound, "code_editor_read", json!({})).unwrap();
+        assert_eq!(read["source"], "buffer");
+        // Also when the open file is not on disk.
+        std::fs::remove_file(&open).unwrap();
+        let read = run_tool(cx, &bound, "code_editor_read", json!({})).unwrap();
+        assert_eq!(read["source"], "buffer");
+    }
+
+    /// What the tool panel and the MCP server pass when no file is bound.
+    #[gpui::test]
+    fn without_a_bound_file_the_only_open_one_is_used(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "unbound");
+        let folder = open.with_file_name("my.project");
+        std::fs::create_dir_all(&folder).unwrap();
+        for unbound in [folder.join(".pulsar").join("mcp-call"), folder] {
+            let read = run_tool(cx, &unbound, "code_editor_read", json!({})).unwrap();
+            assert_eq!(read["source"], "buffer", "{}", unbound.display());
+        }
+        run_tool(
+            cx,
+            Path::new(""),
+            "code_editor_propose_edit",
+            edit_line_two(),
+        )
+        .unwrap();
+        let view = editor.read_with(cx, |editor, _| editor.view_for(&open).unwrap());
+        assert!(view.read_with(cx, |view, _| view.is_reviewing()));
+    }
+
+    /// The tools on `path`, with the arguments each needs.
+    fn tools_on(path: &Path) -> [(&'static str, Value); 4] {
+        let path = path.display().to_string();
+        [
+            ("code_editor_read", json!({ "path": path })),
+            ("code_editor_go_to", json!({ "path": path, "line": 1 })),
+            (
+                "code_editor_propose_edit",
+                json!({ "path": path, "start_line": 1, "end_line": 1, "new_text": "x" }),
+            ),
+            (
+                "code_editor_replace_file",
+                json!({ "path": path, "content": "x" }),
+            ),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_closed_file_outside_the_project_is_not_opened(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, bound, cx) = open_editor(cx, "outside");
+        let project = bound.with_file_name("game");
+        std::fs::create_dir_all(&project).unwrap();
+        // A folder whose name only starts like the project's.
+        let beside = bound.with_file_name("game2");
+        std::fs::create_dir_all(&beside).unwrap();
+        *test_project() = Some(project.clone());
+        for outside in [
+            bound.with_file_name("outside.rs"),
+            beside.join("outside.rs"),
+            project.join("..").join("outside.rs"),
+        ] {
+            std::fs::write(&outside, SOURCE).unwrap();
+            for on_disk in [true, false] {
+                if !on_disk {
+                    std::fs::remove_file(&outside).unwrap();
+                }
+                for (tool, args) in tools_on(&outside) {
+                    let result = run_tool(cx, &bound, tool, args);
+                    let case = format!("{tool} {} on disk: {on_disk}", outside.display());
+                    let error = result.expect_err(&case);
+                    assert!(
+                        error.contains("outside the open project"),
+                        "{case}: {error}"
+                    );
+                    let open = editor.read_with(cx, |editor, _| editor.view_for(&outside));
+                    assert!(open.is_none(), "{case}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_file_the_user_opened_from_outside_stays_usable(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (_editor, outside, cx) = open_editor(cx, "outside_open");
+        let project = outside.with_file_name("game");
+        std::fs::create_dir_all(&project).unwrap();
+        *test_project() = Some(project.clone());
+        // Also by another spelling, as through a junction or link.
+        let respelled = project.join("..").join("sample.rs");
+        for (tool, args) in tools_on(&outside).into_iter().chain(tools_on(&respelled)) {
+            // The second proposal waits for the first: it did reach the file.
+            if let Err(error) = run_tool(cx, &outside, tool, args) {
+                assert!(error.contains("already waiting"), "{tool}: {error}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn files_of_the_project_open_also_before_they_exist(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, bound, cx) = open_editor(cx, "inside");
+        let project = bound.with_file_name("game");
+        std::fs::create_dir_all(&project).unwrap();
+        *test_project() = Some(project.clone());
+        let closed = project.join("closed.rs");
+        std::fs::write(&closed, SOURCE).unwrap();
+        let [_, (go_to, args), ..] = tools_on(&closed);
+        run_tool(cx, &bound, go_to, args).unwrap();
+        let new = project.join("new_folder").join("new.rs");
+        let [.., (replace, args)] = tools_on(&new);
+        run_tool(cx, &bound, replace, args).unwrap();
+        for path in [&closed, &new] {
+            assert!(editor.read_with(cx, |editor, _| editor.view_for(path).is_some()));
+        }
     }
 }

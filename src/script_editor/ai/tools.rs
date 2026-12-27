@@ -19,7 +19,7 @@ use futures::channel::mpsc::UnboundedSender;
 use plugin_editor_api::{AiToolDefinition, PluginError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -188,6 +188,7 @@ fn ensure_open(path: &Path) -> Result<()> {
     if is_open(path) {
         return Ok(());
     }
+    contained(path)?;
     request_open(path)
 }
 
@@ -200,44 +201,77 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 pub(crate) fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LOCK
+    let guard = TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // An editor is released after its test let go of the lock, or never when
+    // the test failed: its files are not open for the next one.
+    if let Ok(mut map) = senders().lock() {
+        map.clear();
+    }
+    *test_project() = None;
+    guard
+}
+
+/// The project the tools keep to.
+fn project_root() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = test_project().clone() {
+        return Some(root);
+    }
+    engine_state::get_project_path().map(PathBuf::from)
+}
+
+/// The project a test pretends is open, until the next [`lock_tests`].
+#[cfg(test)]
+pub(crate) fn test_project() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
+    static PROJECT: Mutex<Option<PathBuf>> = Mutex::new(None);
+    PROJECT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Refuses a closed file outside the open project, on disk or not: the tools
+/// neither read nor open it. A file the user opened from outside never gets
+/// here. With no project any path is allowed, matching what the editor opens;
+/// a cloud project follows virtual_fs's own semantics. A path or a project
+/// that cannot be resolved is refused.
+fn contained(path: &Path) -> Result<()> {
+    let Some(root) = project_root().filter(|root| !vfs::is_cloud_path(root)) else {
+        return Ok(());
+    };
+    let Ok(canonical_root) = vfs::canonicalize(&root) else {
+        bail!(
+            "The open project root ({}) could not be resolved, so the tools cannot keep to it; \
+             refusing.",
+            root.display()
+        );
+    };
+    // A plugin's mounted folder is its own canonical form, spelled like `root`.
+    let inside = resolved(path)
+        .filter(|path| !path.components().any(|part| part == Component::ParentDir))
+        .is_some_and(|path| is_under(&path, &canonical_root) || is_under(&path, &root));
+    if !inside {
+        bail!(
+            "{} is outside the open project ({}), so it was not read or opened. Pass the full \
+             path of a file in the project, or ask the user to open this one.",
+            path.display(),
+            root.display()
+        );
+    }
+    Ok(())
+}
+
+fn is_under(path: &Path, root: &Path) -> bool {
+    key(path)
+        .strip_prefix(key(root).trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Reads a file that is not open in any editor straight from disk. A closed
 /// file has no unsaved edits, so the disk is exactly what the user sees.
 fn read_from_disk(path: &Path) -> Result<String> {
-    if let Some(root) = engine_state::get_project_path() {
-        // Containment mirrors the chat filesystem tools: with a project open,
-        // reads stay inside it. A cloud project follows virtual_fs's own
-        // semantics and skips this check. The root side fails closed — an
-        // unverifiable boundary refuses rather than silently allowing every
-        // path. The file side stays lenient: a path that does not canonicalize
-        // (missing, odd) falls through to the read's own error; with no project
-        // at all any readable path is allowed, matching what the editor opens.
-        let root = PathBuf::from(root);
-        if !vfs::is_cloud_path(&root) {
-            let Ok(canonical_root) = vfs::canonicalize(&root) else {
-                bail!(
-                    "The open project root ({}) could not be resolved, so reads cannot be \
-                     contained to it; refusing.",
-                    root.display()
-                );
-            };
-            if let Ok(canonical_path) = vfs::canonicalize(path) {
-                let path_key = key(&canonical_path);
-                let root_key = key(&canonical_root).trim_end_matches('/').to_owned();
-                if path_key != root_key && !path_key.starts_with(&(root_key + "/")) {
-                    bail!(
-                        "{} is outside the open project ({}), so it cannot be read.",
-                        path.display(),
-                        root.display()
-                    );
-                }
-            }
-        }
-    }
+    contained(path)?;
     vfs::read_to_string(path)
         .map_err(|error| anyhow!("{} could not be read from disk: {error}", path.display()))
 }
@@ -269,18 +303,85 @@ fn call(path: &Path, op: BufferOp) -> Result<Value> {
         .map_err(|message| anyhow!(message))
 }
 
+/// The text of a closed file, for a tool about to open it. A file that cannot
+/// be read would open as an empty document, and saving that loses the file.
+fn closed_text(path: &Path) -> Result<String> {
+    contained(path)?;
+    vfs::read_to_string(path).map_err(|error| {
+        anyhow!(
+            "{} could not be read, so it was not opened: {error}",
+            path.display()
+        )
+    })
+}
+
+/// `path` with links resolved. A file may not be on disk (yet), nor its
+/// folders: then the nearest folder that is gets resolved. None for a link that
+/// leads nowhere.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    loop {
+        if let Ok(found) = vfs::canonicalize(existing) {
+            return Some(missing.iter().rev().fold(found, |at, name| at.join(name)));
+        }
+        if vfs::is_symlink(existing).unwrap_or(false) {
+            return None;
+        }
+        missing.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
+}
+
+/// The path under which an editor holds the file `path`, which may be spelled
+/// another way (through a junction or link).
+fn open_as(path: &Path) -> Option<PathBuf> {
+    let open: Vec<PathBuf> = {
+        let map = senders().lock().ok()?;
+        if let Some((open, _)) = map.get(&key(path)) {
+            return Some(open.clone());
+        }
+        map.values().map(|(open, _)| open.clone()).collect()
+    };
+    let wanted = key(&resolved(path)?);
+    open.into_iter()
+        .find(|open| resolved(open).is_some_and(|open| key(&open) == wanted))
+}
+
+/// The file `path` binds a call to, open or not. Callers that have none pass a
+/// path all the same: a folder (the tool panel, the project's `root`) or a name
+/// without extension that does not exist (the MCP server). A missing file with
+/// an extension counts, so the call does not land in another file.
+fn bound_file(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let path = match root {
+        Some(root) if path.is_relative() && !vfs::is_cloud_path(path) => root.join(path),
+        _ => path.to_path_buf(),
+    };
+    if let Some(open) = open_as(&path) {
+        return Some(open);
+    }
+    // Not every provider knows the root itself, and its name may have a dot.
+    if root.is_some_and(|root| root == path) {
+        return None;
+    }
+    let is_file = match vfs::metadata(&path) {
+        Ok(meta) => !meta.is_dir,
+        Err(_) => path.extension().is_some(),
+    };
+    is_file.then(|| plugin_editor_api::strip_verbatim(path))
+}
+
 /// The file a call is about: its `path` argument, else the file the chat is
-/// bound to, else the only open file.
+/// bound to (open or not), else the only open file.
 fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        return Ok(PathBuf::from(path));
+        let path = PathBuf::from(path);
+        return Ok(open_as(&path).unwrap_or(path));
     }
     if let Some(path) = &ctx.current_file {
-        if senders()
-            .lock()
-            .is_ok_and(|map| map.contains_key(&key(path)))
-        {
-            return Ok(path.clone());
+        let root = project_root();
+        if let Some(bound) = bound_file(path, root.as_deref()) {
+            return Ok(bound);
         }
     }
     let map = senders()
@@ -289,13 +390,7 @@ fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     let mut paths = map.values().map(|(path, _)| path);
     match (paths.next(), paths.next()) {
         (Some(only), None) => Ok(only.clone()),
-        // Nothing is open: the file the chat is bound to is still a valid
-        // target — reads come from disk and proposals open it first. Only when
-        // there is no bound file either is this an error.
-        (None, _) => ctx
-            .current_file
-            .clone()
-            .ok_or_else(|| anyhow!("No file is open in the code editor.")),
+        (None, _) => bail!("No file is open in the code editor."),
         _ => bail!("Several files are open; pass `path` (see code_editor_list_open_files)."),
     }
 }
@@ -460,6 +555,17 @@ fn registry() -> &'static ToolRegistry {
                     .to_owned();
                 // Open first so the review has a view to land in; validated
                 // arguments above mean a bad proposal never pops a tab.
+                if !is_open(&path) {
+                    contained(&path)?;
+                    if !vfs::exists(&path).unwrap_or(true) {
+                        bail!(
+                            "{} does not exist. Use code_editor_replace_file to propose a new file.",
+                            path.display()
+                        );
+                    }
+                    apply_line_edit(&closed_text(&path)?, start_line, end_line, &new_text)
+                        .map_err(|message| anyhow!(message))?;
+                }
                 ensure_open(&path)?;
                 call(
                     &path,
@@ -495,6 +601,10 @@ fn registry() -> &'static ToolRegistry {
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("`content` is required."))?
                     .to_owned();
+                // A file that does not exist yet is created by the review.
+                if !is_open(&path) && vfs::exists(&path).unwrap_or(true) {
+                    closed_text(&path)?;
+                }
                 ensure_open(&path)?;
                 call(&path, BufferOp::ProposeFile { content })
             })
@@ -516,6 +626,9 @@ fn registry() -> &'static ToolRegistry {
                 let path = target(ctx, &args)?;
                 let line = line_arg(&args, "line")?.ok_or_else(|| anyhow!("`line` is required."))?;
                 let column = line_arg(&args, "column")?.unwrap_or(1);
+                if !is_open(&path) {
+                    closed_text(&path)?;
+                }
                 ensure_open(&path)?;
                 call(&path, BufferOp::GoTo { line, column })
             })
@@ -726,6 +839,7 @@ mod tests {
 
     #[test]
     fn tools_fail_clearly_without_an_editor() {
+        let _guard = lock_tests();
         // A closed file is read from disk now, so a missing path fails with the
         // disk error rather than "not open".
         let error = execute_ai_tool(
@@ -746,7 +860,33 @@ mod tests {
     }
 
     #[test]
+    fn a_bound_path_is_a_file_of_the_project_or_nothing() {
+        let _guard = lock_tests();
+        let root = std::env::temp_dir().join("pulsar_ai_tools_no_such.project");
+        let bound = |path: &Path| bound_file(path, Some(&root));
+        assert_eq!(bound(Path::new("src/a.rs")), Some(root.join("src/a.rs")));
+        assert_eq!(bound(&root), None);
+        assert_eq!(bound(Path::new("")), None);
+        assert_eq!(bound(&root.join(".pulsar").join("mcp-call")), None);
+        if cfg!(windows) {
+            assert_eq!(
+                bound(Path::new(r"\\?\C:\Game\a.rs")),
+                Some(PathBuf::from(r"C:\Game\a.rs"))
+            );
+        }
+    }
+
+    #[test]
+    fn with_nothing_bound_or_open_the_tools_say_so() {
+        let _guard = lock_tests();
+        let unbound = std::env::temp_dir().join(".pulsar").join("mcp-call");
+        let error = execute_ai_tool(&unbound, "code_editor_read", json!({})).unwrap_err();
+        assert!(error.to_string().contains("No file is open"), "{error}");
+    }
+
+    #[test]
     fn closed_files_are_read_from_disk() {
+        let _guard = lock_tests();
         let dir = std::env::temp_dir().join(format!("pulsar_ai_tools_{}_disk", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sample.rs");

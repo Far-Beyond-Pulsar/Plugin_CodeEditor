@@ -1218,6 +1218,8 @@ mod tests {
     /// open.
     #[gpui::test]
     fn find_go_to_line_and_add_cursor_through_the_panel(cx: &mut TestAppContext) {
+        // An editor claims the chat tools' global open-handler slot.
+        let _guard = crate::script_editor::ai::tools::lock_tests();
         cx.update(|cx| {
             ui::init(cx);
             bind_editor_keys(cx);
