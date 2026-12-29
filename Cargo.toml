@@ -73,7 +73,7 @@ futures = "0.3"
 tool_registry = { workspace = true }
 
 # Diff utilities
-similar = "2.2"
+similar = "3"
 
 # JSON schema derive
 schemars = { version = "1.2", features = ["derive"] }
