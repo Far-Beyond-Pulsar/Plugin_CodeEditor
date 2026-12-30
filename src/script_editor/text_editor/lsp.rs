@@ -1171,7 +1171,7 @@ impl TextEditor {
                                 .map(engine_fs::virtual_fs::create_dir_all)
                                 .unwrap_or(Ok(()))
                                 .and_then(|_| {
-                                    engine_fs::virtual_fs::write_file(&target, contents.as_bytes())
+                                    engine_fs::virtual_fs::save_file(&target, contents.as_bytes())
                                 })
                         })
                         .await;

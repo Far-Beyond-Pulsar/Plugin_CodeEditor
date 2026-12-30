@@ -593,7 +593,7 @@ impl TextEditor {
         }
         let path = file.path.clone();
         let content = file.view.read(cx).text();
-        match vfs::write_file(&path, content.as_bytes()) {
+        match vfs::save_file(&path, content.as_bytes()) {
             Ok(()) => {
                 self.open_files[index].is_modified = false;
                 if let Some(state) = self.open_files[index].shared.as_mut() {
@@ -913,7 +913,7 @@ pub mod module_{m} {{
         out.write_all(chunk.as_bytes())?;
         lines += chunk.bytes().filter(|b| *b == b'\n').count();
     }
-    vfs::write_file(path, &out).map_err(std::io::Error::other)
+    vfs::save_file(path, &out).map_err(std::io::Error::other)
 }
 
 fn surface_color_from_hsla(color: Hsla) -> SurfaceColor {
