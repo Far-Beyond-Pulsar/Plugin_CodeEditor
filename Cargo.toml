@@ -38,12 +38,12 @@ ui_types_common = { workspace = true }
 
 # Keep Mockaco and WGPUI on the same tree-sitter 0.25-compatible API.
 # The host adapter bridges clipboard/history/navigation on this API.
-mockaco-gpui = { git = "https://github.com/Far-Beyond-Pulsar/Mockaco", rev = "c33ebb656cbb355878107f7daf01c227266eeae4", features = ["native-wgpui"] }
-mockaco-language = { git = "https://github.com/Far-Beyond-Pulsar/Mockaco", rev = "c33ebb656cbb355878107f7daf01c227266eeae4" }
-mockaco-core = { git = "https://github.com/Far-Beyond-Pulsar/Mockaco", rev = "c33ebb656cbb355878107f7daf01c227266eeae4" }
-mockaco-diff = { git = "https://github.com/Far-Beyond-Pulsar/Mockaco", rev = "c33ebb656cbb355878107f7daf01c227266eeae4" }
+mockaco-gpui = { workspace = true, features = ["native-wgpui"] }
+mockaco-language = { workspace = true }
+mockaco-core = { workspace = true }
+mockaco-diff = { workspace = true }
 # The display configuration of a source view (its tab width).
-mockaco-renderer = { git = "https://github.com/Far-Beyond-Pulsar/Mockaco", rev = "c33ebb656cbb355878107f7daf01c227266eeae4" }
+mockaco-renderer = { workspace = true }
 
 # Engine dependencies
 engine_state  = { workspace = true }
@@ -53,33 +53,33 @@ pulsar_lsp         = { workspace = true }
 pulsar_language    = { workspace = true }
 
 # Utilities
-uuid = { version = "1.11", features = ["v4", "serde"] }
-parking_lot = "0.12"
-tracing = "0.1"
-log = "0.4"
-anyhow = "1.0"
-rust-i18n = "=4.2.1"
-rust-i18n-macro = "=4.2.1"
-rust-i18n-support = "=4.2.1"
+uuid = { workspace = true, features = ["serde"] }
+parking_lot = { workspace = true }
+tracing = { workspace = true }
+log = { workspace = true }
+anyhow = { workspace = true }
+rust-i18n = { workspace = true }
+rust-i18n-macro = { workspace = true }
+rust-i18n-support = { workspace = true }
 
 # Serialization
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0.149"
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 # Async operations
-futures = "0.3"
+futures = { workspace = true }
 
 # Chat-panel tools
 tool_registry = { workspace = true }
 
 # Diff utilities
-similar = "3"
+similar = { workspace = true }
 
 # JSON schema derive
-schemars = { version = "1.2", features = ["derive"] }
+schemars = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 # Headless tests drive real entities in a test window.
 gpui-ce = { workspace = true, features = ["test-support"] }
 syn = { workspace = true }
