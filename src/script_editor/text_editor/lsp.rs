@@ -571,13 +571,12 @@ impl TextEditor {
             };
             // A busy response holds thousands of items; turn them into menu
             // entries off the UI thread.
-            let head: String = response.to_string().chars().take(200).collect();
             let parsed = cx
                 .background_executor()
                 .spawn(async move { parse_completions(response) })
                 .await;
             tracing::info!(
-                "completion {uri} @ {}:{} -> {} items ({head})",
+                "completion {uri} @ {}:{} -> {} items",
                 request.position.line,
                 request.position.column,
                 parsed.as_ref().map_or(0, |(_, entries)| entries.len())
