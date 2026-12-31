@@ -484,7 +484,7 @@ impl TextEditor {
             );
             let content = hover_markdown(&response)
                 .map(|markdown| HoverContent::from_markdown(&markdown, None));
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 view.show_hover(request.id, request.version, content, cx)
             });
         })
@@ -508,7 +508,7 @@ impl TextEditor {
             };
             let content = signature_markdown(&response)
                 .map(|markdown| HoverContent::from_markdown(&markdown, None));
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 view.show_signature_help(request.id, content, cx)
             });
         })
@@ -594,7 +594,7 @@ impl TextEditor {
                     client.resolved_edits.clear();
                 }
             });
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 view.show_completions(request.id, entries, cx)
             });
         })
@@ -656,7 +656,7 @@ impl TextEditor {
                     client.resolved_edits.insert(host_data, edits.clone());
                 }
             });
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 view.resolve_completion(request, host_data, documentation, detail, cx);
                 if commit {
                     view.apply_position_edits(edits, cx);
@@ -845,13 +845,13 @@ impl TextEditor {
             "textDocument/documentSymbol",
             params,
             cx,
-            |result, path| document_symbols(result, path),
+            document_symbols,
         );
     }
 
     /// Sends a request whose answer is a list of places, and shows the list
     /// (empty until the answer arrives) for `path`'s panel.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn request_locations(
         &mut self,
         path: &std::path::Path,
@@ -1025,7 +1025,7 @@ impl TextEditor {
             if let Some(lines) = &lines {
                 edits.retain(|edit| edit_within_lines(edit, lines));
             }
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if view.document_version() == version {
                     view.apply_position_edits(edits, cx);
                 }
@@ -1499,10 +1499,7 @@ fn first_location(result: &Value) -> Option<(String, u32, u32)> {
 /// Every `(uri, line, character)` in a `Location[] | LocationLink[]` result.
 fn all_locations(result: &Value) -> Vec<(String, u32, u32)> {
     match result {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|item| first_location(item))
-            .collect(),
+        Value::Array(items) => items.iter().filter_map(first_location).collect(),
         Value::Object(_) => first_location(result).into_iter().collect(),
         _ => Vec::new(),
     }

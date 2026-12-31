@@ -521,7 +521,7 @@ impl FilePanel {
         cx: &mut Context<Self>,
     ) {
         self.open_location_bar(false, None, window, cx);
-        self.with_editor(cx, |editor, path, cx| request(editor, path, cx));
+        self.with_editor(cx, request);
         cx.notify();
     }
 
