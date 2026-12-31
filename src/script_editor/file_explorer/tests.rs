@@ -81,6 +81,46 @@ fn a_tab_follows_its_file_and_saves_under_the_new_name(cx: &mut TestAppContext) 
     close(editor, cx);
 }
 
+/// The tabs of the other editors, `kept.txt` open in one.
+struct OtherTabs(std::rc::Rc<std::cell::RefCell<Vec<(PathBuf, PathBuf)>>>);
+
+impl ui_common::file_tabs::FileTabs for OtherTabs {
+    fn rename_refused(&self, path: &Path, _: &App) -> Option<String> {
+        path.ends_with("kept.txt").then(|| "open".to_string())
+    }
+
+    fn renamed(&self, from: &Path, to: &Path, _: &mut App) {
+        self.0
+            .borrow_mut()
+            .push((from.to_path_buf(), to.to_path_buf()));
+    }
+}
+
+#[gpui::test]
+fn the_other_editors_are_asked_before_and_told_after(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    cx.update(|cx| ui::init(cx));
+    let told = std::rc::Rc::default();
+    cx.update(|cx| ui_common::file_tabs::install(OtherTabs(std::rc::Rc::clone(&told)), cx));
+    let root = project("others", &["a.txt", "kept.txt", "x/c.txt"]);
+    let (a, b, kept, x) = (
+        root.join("a.txt"),
+        root.join("b.txt"),
+        root.join("kept.txt"),
+        root.join("x"),
+    );
+    let (editor, cx) = open_tabs(&[], cx);
+
+    rename(&editor, &kept, "new.txt", cx);
+    cut_and_paste(&editor, &kept, &x, cx);
+    assert!(kept.exists(), "neither renamed nor moved");
+    rename(&editor, &a, "b.txt", cx);
+    cut_and_paste(&editor, &b, &x, cx);
+    let moved = x.join("b.txt");
+    assert_eq!(*told.borrow(), [(a, b.clone()), (b, moved)]);
+    close(editor, cx);
+}
+
 #[gpui::test]
 fn tabs_follow_a_renamed_folder(cx: &mut TestAppContext) {
     let _guard = lock_tests();
@@ -128,6 +168,57 @@ fn a_delete_closes_a_clean_tab_and_keeps_unsaved_edits(cx: &mut TestAppContext) 
     }
     assert_eq!(tab(&editor, &a, cx), None);
     assert!(tab(&editor, &b, cx).is_some());
+    close(editor, cx);
+}
+
+#[gpui::test]
+fn new_and_pasted_files_take_no_name_of_an_open_tab(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    cx.update(|cx| ui::init(cx));
+    let files = ["new_file.rs", "x/new_file.txt", "x/a.txt", "x/y/b.txt"];
+    let root = project("held", &files);
+    for file in ["a.txt", "y/b.txt"] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "other").unwrap();
+    }
+    let x = root.join("x");
+    let open: Vec<PathBuf> = files
+        .iter()
+        .map(|file| {
+            file.split('/')
+                .fold(root.clone(), |path, name| path.join(name))
+        })
+        .collect();
+    let (editor, cx) = open_tabs(&open, cx);
+    for path in &open {
+        type_into(&editor, path, "mine ", cx);
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir(x.join("y")).unwrap();
+
+    explore(&editor, cx, |explorer, window, cx| {
+        explorer.project_root = Some(root.clone());
+        explorer.create_new_file(window, cx);
+        explorer.create_file_in_directory(x.clone(), window, cx);
+        explorer.finish_rename_session(cx);
+        for source in ["a.txt", "y"] {
+            explorer.copy_file(root.join(source), window, cx);
+            explorer.paste_file(x.clone(), window, cx);
+        }
+    });
+    for path in &open {
+        assert!(!path.exists(), "{path:?} is held by its tab");
+        assert!(tab(&editor, path, cx).is_some());
+    }
+    for (file, text) in [
+        ("new_file copy.rs", ""),
+        ("x/new_file copy.txt", ""),
+        ("x/a copy.txt", "other"),
+        ("x/y copy/b.txt", "other"),
+    ] {
+        assert_eq!(read(&root.join(file)), text, "{file}");
+    }
     close(editor, cx);
 }
 
