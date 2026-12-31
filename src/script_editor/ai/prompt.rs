@@ -165,13 +165,13 @@ fn excerpt(context: &AssistContext) -> (String, String, String) {
     let side = CONTEXT_CHARS.saturating_sub(selected.len()) / 2;
     let mut budget = side;
     let mut before = region.start;
-    while before > 0 && budget >= lines[before - 1].len() + 1 {
+    while before > 0 && budget > lines[before - 1].len() {
         before -= 1;
         budget -= lines[before].len() + 1;
     }
     let mut budget = side;
     let mut after = region.end;
-    while after < lines.len() && budget >= lines[after].len() + 1 {
+    while after < lines.len() && budget > lines[after].len() {
         budget -= lines[after].len() + 1;
         after += 1;
     }

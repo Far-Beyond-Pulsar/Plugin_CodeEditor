@@ -787,8 +787,8 @@ impl TextEditor {
         cx.notify();
         let task = cx.background_spawn(async move {
             let path = std::env::temp_dir().join("pulsar_mockaco_1m_lines.rs");
-            let result = write_stress_file(&path, 1_000_000).map(|_| path);
-            result
+
+            write_stress_file(&path, 1_000_000).map(|_| path)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;

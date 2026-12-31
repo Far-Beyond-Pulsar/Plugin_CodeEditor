@@ -451,7 +451,7 @@ impl FileExplorer {
             let new_path = free_name_in(root, "new_file.rs");
 
             // Create the file
-            if let Ok(_) = vfs::create_file(&new_path, b"") {
+            if vfs::create_file(&new_path, b"").is_ok() {
                 self.refresh_file_tree(cx);
                 self.selected_file = Some(new_path);
                 cx.notify();
@@ -464,7 +464,7 @@ impl FileExplorer {
             let new_path = root.join("new_folder");
 
             // Create the directory
-            if let Ok(_) = vfs::create_dir_all(&new_path) {
+            if vfs::create_dir_all(&new_path).is_ok() {
                 self.refresh_file_tree(cx);
                 cx.notify();
             }
@@ -627,11 +627,9 @@ impl FileExplorer {
                         tracing::debug!("✗ Rename cancelled (input lost focus)");
                         this.finish_rename_session(cx);
                     }
-                    InputEvent::Change => {
-                        if this.rename_invalid {
-                            this.rename_invalid = false;
-                            cx.notify();
-                        }
+                    InputEvent::Change if this.rename_invalid => {
+                        this.rename_invalid = false;
+                        cx.notify();
                     }
                     _ => {}
                 }
@@ -824,7 +822,7 @@ impl FileExplorer {
         let new_path = free_name_in(&dir_path, "new_file.txt");
 
         // Create the file
-        if let Ok(_) = vfs::create_file(&new_path, b"") {
+        if vfs::create_file(&new_path, b"").is_ok() {
             self.refresh_file_tree(cx);
             self.selected_file = Some(new_path.clone());
             self.start_rename(new_path, _window, cx);
@@ -840,7 +838,7 @@ impl FileExplorer {
         let new_path = dir_path.join("new_folder");
 
         // Create the directory
-        if let Ok(_) = vfs::create_dir_all(&new_path) {
+        if vfs::create_dir_all(&new_path).is_ok() {
             self.refresh_file_tree(cx);
             self.selected_file = Some(new_path.clone());
             self.start_rename(new_path, _window, cx);

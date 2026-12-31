@@ -123,7 +123,6 @@ pulsar_plugins::installed!("pulsar-plugin.toml", build);
 
 /// Everything the plugin registers (the editor provider, with the `builtin`
 /// feature).
-#[cfg_attr(not(feature = "builtin"), allow(unused_variables))]
 pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // Text registered in English, translated where shown (`locales/`).
     pulsar_plugins::translations!(p);
