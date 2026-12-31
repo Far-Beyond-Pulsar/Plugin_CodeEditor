@@ -61,6 +61,9 @@ pub(crate) fn bind_editor_keys(cx: &mut App) {
     ]);
 }
 
+/// The longest file, in bytes, searched on every key.
+const SHORT_FILE: usize = 200_000;
+
 /// The bar shown above the text, if any.
 enum Bar {
     Find(FindBar),
@@ -115,6 +118,8 @@ pub struct FilePanel {
     path: PathBuf,
     view: Entity<WgpuiEditorView>,
     bar: Option<Bar>,
+    /// The search still waiting for typing to pause.
+    find_wait: Option<Task<()>>,
     /// The inline AI prompt open in this document, if any.
     assist: Option<(Entity<InlineAssist>, Subscription)>,
     _subscriptions: Vec<Subscription>,
@@ -191,6 +196,7 @@ impl FilePanel {
             path,
             view,
             bar: None,
+            find_wait: None,
             assist: None,
             _subscriptions: subscriptions,
         }
@@ -314,7 +320,7 @@ impl FilePanel {
             &query,
             window,
             |this: &mut Self, _, event: &InputEvent, _window, cx| match event {
-                InputEvent::Change => this.search(cx),
+                InputEvent::Change => this.search_typed(cx),
                 InputEvent::PressEnter { secondary } => this.step(!secondary, cx),
                 _ => {}
             },
@@ -383,7 +389,30 @@ impl FilePanel {
         }
     }
 
+    /// Searches as the query is typed: at once in a short file, once typing
+    /// pauses in a long one.
+    fn search_typed(&mut self, cx: &mut Context<Self>) {
+        let length = self.view.read(cx).surface.document().text().len_bytes();
+        if length <= SHORT_FILE {
+            self.search(cx);
+        } else {
+            self.find_wait = Some(ui_common::after_pause(
+                ui_common::TYPING_PAUSE,
+                cx,
+                Self::search,
+            ));
+        }
+    }
+
+    /// Runs a search still waiting, so that what follows uses what was typed.
+    fn search_pending(&mut self, cx: &mut Context<Self>) {
+        if self.find_wait.is_some() {
+            self.search(cx);
+        }
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
+        self.find_wait = None;
         if let Some(query) = self.find_query(cx) {
             self.view.update(cx, |view, cx| view.find_query(query, cx));
             cx.notify();
@@ -391,6 +420,7 @@ impl FilePanel {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.search_pending(cx);
         self.view.update(cx, |view, cx| {
             if forward {
                 view.find_next(cx)
@@ -412,6 +442,7 @@ impl FilePanel {
     }
 
     fn replace_current(&mut self, cx: &mut Context<Self>) {
+        self.search_pending(cx);
         if let Some(replacement) = self.replacement(cx) {
             self.view
                 .update(cx, |view, cx| view.replace_current(&replacement, cx));
@@ -420,6 +451,7 @@ impl FilePanel {
     }
 
     fn replace_all(&mut self, cx: &mut Context<Self>) {
+        self.search_pending(cx);
         if let Some(replacement) = self.replacement(cx) {
             self.view
                 .update(cx, |view, cx| view.replace_all(&replacement, cx));
