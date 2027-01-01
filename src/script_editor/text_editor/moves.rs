@@ -172,6 +172,7 @@ impl TextEditor {
         ai_tools::register(&path, self.ai_requests.clone());
         view.update(cx, |view, cx| {
             view.set_language(Language::from_path(&path), cx);
+            view.set_pair_rules(super::pair_rules(&path), cx);
             // Until a server has it under the new name.
             view.set_language_intelligence(false, cx);
             view.set_diagnostics(Vec::new(), cx);

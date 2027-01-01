@@ -1,4 +1,5 @@
 pub mod ai;
+mod changed_prompt;
 mod close_prompt;
 #[cfg(test)]
 mod close_tests;
@@ -13,6 +14,7 @@ pub use file_explorer::FileExplorer;
 pub use text_editor::{TextEditor, TextEditorEvent};
 pub use workspace_panels::*;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use rust_i18n::t;
 use std::collections::HashMap;
@@ -633,6 +635,18 @@ impl Panel for ScriptEditor {
         !self.text_editor.read(cx).unsaved_paths().is_empty()
     }
 
+    // Quitting and closing the window offer Save through these.
+    fn can_save_tab(&self, _cx: &App) -> bool {
+        true
+    }
+
+    fn save_tab(&mut self, _window: &mut Window, cx: &mut App) -> ui::dock::SaveTab {
+        Task::ready(
+            self.text_editor
+                .update(cx, |editor, cx| editor.save_all(cx)),
+        )
+    }
+
     fn confirm_close(&mut self, close: CloseTab, window: &mut Window, cx: &mut App) -> bool {
         let names: Vec<String> = self
             .text_editor
@@ -647,13 +661,7 @@ impl Panel for ScriptEditor {
         let text_editor = self.text_editor.downgrade();
         let save = move |cx: &mut App| {
             text_editor
-                .update(cx, |editor, cx| {
-                    // Every file is tried, so each failure is reported.
-                    editor
-                        .unsaved_paths()
-                        .iter()
-                        .fold(true, |saved, path| editor.save_path(path, cx) && saved)
-                })
+                .update(cx, |editor, cx| editor.save_all(cx).is_ok())
                 .unwrap_or(true)
         };
         close_prompt::ask(names.join(", "), save, close, window, cx);
@@ -770,22 +778,25 @@ impl ScriptEditor {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(
-                        Button::new("generate-stress-file")
-                            .label(if generating {
-                                t!("CodeEditor.Generating").to_string()
-                            } else {
-                                t!("CodeEditor.GenerateStressButton").to_string()
-                            })
-                            .ghost()
-                            .small()
-                            .disabled(generating)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.text_editor.update(cx, |editor, cx| {
-                                    editor.generate_stress_file(window, cx)
-                                });
-                            })),
-                    )
+                    // A test tool, for developers.
+                    .when(cfg!(debug_assertions), |this| {
+                        this.child(
+                            Button::new("generate-stress-file")
+                                .label(if generating {
+                                    t!("CodeEditor.Generating").to_string()
+                                } else {
+                                    t!("CodeEditor.GenerateStressButton").to_string()
+                                })
+                                .ghost()
+                                .small()
+                                .disabled(generating)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.text_editor.update(cx, |editor, cx| {
+                                        editor.generate_stress_file(window, cx)
+                                    });
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("save-file")
                             .label(if dirty {
@@ -860,6 +871,37 @@ impl ScriptEditor {
                         t!("CodeEditor.RenameSymbol").to_string(),
                         EditorRenameSymbol,
                         open,
+                    )
+                    .separator()
+                    .action_if(
+                        t!("CodeEditor.ToggleLineComment").to_string(),
+                        EditorToggleLineComment,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.MoveLineUp").to_string(),
+                        EditorMoveLineUp,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.MoveLineDown").to_string(),
+                        EditorMoveLineDown,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.CopyLineUp").to_string(),
+                        EditorCopyLineUp,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.CopyLineDown").to_string(),
+                        EditorCopyLineDown,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.DeleteLine").to_string(),
+                        EditorDeleteLine,
+                        open,
                     ),
             )
             .menu(
@@ -887,11 +929,17 @@ impl ScriptEditor {
                     ),
             )
             .menu(
-                EditorMenu::new(t!("CodeEditor.MenuView").to_string()).action_if(
-                    t!("CodeEditor.UnfoldAll").to_string(),
-                    EditorUnfoldAll,
-                    open,
-                ),
+                EditorMenu::new(t!("CodeEditor.MenuView").to_string())
+                    .action_if(
+                        t!("CodeEditor.WordWrap").to_string(),
+                        EditorToggleWordWrap,
+                        open,
+                    )
+                    .action_if(
+                        t!("CodeEditor.UnfoldAll").to_string(),
+                        EditorUnfoldAll,
+                        open,
+                    ),
             )
             .menu(
                 EditorMenu::new(t!("CodeEditor.MenuGo").to_string())
@@ -921,14 +969,19 @@ impl ScriptEditor {
                         EditorGoToReferences,
                         open,
                     ),
-            )
-            .menu(
+            );
+        // The stress file is a test tool, for developers.
+        let strip = if cfg!(debug_assertions) {
+            strip.menu(
                 EditorMenu::new(t!("CodeEditor.MenuTools").to_string()).action_if(
                     t!("CodeEditor.GenerateStressMenu").to_string(),
                     EditorGenerateStressFile,
                     open,
                 ),
-            );
+            )
+        } else {
+            strip
+        };
         // What the open file's language server offers beyond the standard
         // requests (Rust: expand macro, open Cargo.toml, ...).
         let strip = if commands.is_empty() {

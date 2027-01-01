@@ -187,3 +187,108 @@ fn an_unreadable_file_is_never_saved_over(cx: &mut TestAppContext) {
         assert_eq!(std::fs::read(path).unwrap(), bytes, "{path:?}");
     }
 }
+
+fn click(button: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(button).expect("the button is shown");
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Someone else writes `path` while its tab has unsaved changes.
+fn change_behind_the_editor(
+    editor: &Entity<ScriptEditor>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) {
+    type_into(editor, path, "mine ", cx);
+    std::fs::write(path, "theirs\n").unwrap();
+    press("ctrl-s", cx);
+}
+
+#[gpui::test]
+fn saving_over_a_file_changed_on_disk_asks_first(cx: &mut TestAppContext) {
+    let _guard = crate::script_editor::ai::tools::lock_tests();
+    let [file] = files("changed", ["a.txt"]);
+    let (editor, cx) = open(&[file.clone()], cx);
+    let read = || std::fs::read_to_string(&file).unwrap();
+
+    change_behind_the_editor(&editor, &file, cx);
+    assert!(asking(cx));
+    assert_eq!(read(), "theirs\n");
+    press("escape", cx);
+    assert!(!asking(cx));
+    assert_eq!(read(), "theirs\n");
+    assert!(modified(&editor, &file, cx));
+
+    press("ctrl-s", cx);
+    click("changed-overwrite", cx);
+    assert_eq!(read(), "mine text\n");
+    assert!(!modified(&editor, &file, cx));
+
+    change_behind_the_editor(&editor, &file, cx);
+    click("changed-reload", cx);
+    assert_eq!(read(), "theirs\n");
+    assert!(!modified(&editor, &file, cx));
+    close(editor, cx);
+}
+
+#[gpui::test]
+fn the_panel_saves_for_a_caller_that_waits(cx: &mut TestAppContext) {
+    let _guard = crate::script_editor::ai::tools::lock_tests();
+    let [a, b] = files("save_tab", ["a.txt", "b.txt"]);
+    let (editor, cx) = open(&[a.clone(), b.clone()], cx);
+    type_into(&editor, &a, "one ", cx);
+    type_into(&editor, &b, "two ", cx);
+    std::fs::write(&b, "theirs\n").unwrap();
+
+    let saved = cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert!(editor.can_save_tab(cx));
+            editor.save_tab(window, cx)
+        })
+    });
+    let error = futures::executor::block_on(saved).unwrap_err();
+    assert!(error.contains("b.txt"), "{error}");
+    cx.run_until_parked();
+    // The other file is written, the changed one is left and asked about.
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "one text\n");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "theirs\n");
+    assert!(asking(cx));
+    press("escape", cx);
+    close(editor, cx);
+}
+
+#[gpui::test]
+fn the_line_commands_have_keys(cx: &mut TestAppContext) {
+    let _guard = crate::script_editor::ai::tools::lock_tests();
+    let [file] = files("line_keys", ["a.rs"]);
+    let (editor, cx) = open(&[file.clone()], cx);
+    let text = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            let view = editor.text_editor.read(cx).view_for(&file).unwrap();
+            view.read(cx).text()
+        })
+    };
+    press("ctrl-/", cx);
+    assert_eq!(text(cx), "// text\n");
+    press("shift-alt-down", cx);
+    assert_eq!(text(cx), "// text\n// text\n");
+    press("ctrl-shift-k", cx);
+    assert_eq!(text(cx), "// text\n");
+    // The caret is on the empty last line now.
+    press("up", cx);
+    press("alt-down", cx);
+    assert_eq!(text(cx), "\n// text");
+    press("alt-up", cx);
+    assert_eq!(text(cx), "// text\n");
+    press("alt-z", cx);
+    editor.read_with(cx, |editor, cx| {
+        let editor = editor.text_editor.read(cx);
+        assert!(editor.word_wrap());
+        let view = editor.view_for(&file).unwrap();
+        assert!(view.read(cx).word_wrap());
+        // The painted view wraps at its own width.
+        assert!(view.read(cx).surface.wrap_width().is_some());
+    });
+    close(editor, cx);
+}
