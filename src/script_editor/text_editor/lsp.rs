@@ -1322,6 +1322,10 @@ impl pulsar_lsp::BufferEdits<App> for EditorBuffers {
         buffer_of(path, cx).map(|(_, view)| view.read(cx).text())
     }
 
+    fn open_in(&self, path: &std::path::Path, cx: &mut App) -> Option<std::path::PathBuf> {
+        super::moves::open_in(path, cx)
+    }
+
     fn apply(
         &self,
         path: &std::path::Path,
