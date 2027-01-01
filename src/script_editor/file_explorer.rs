@@ -2,6 +2,7 @@ use super::text_editor::moves;
 use editor_task_queue::{TaskDescription, TaskDuration};
 use engine_fs::virtual_fs as vfs;
 use gpui::{actions, prelude::FluentBuilder, *};
+use plugin_manager::FileTypeRegistry;
 use rust_i18n::t;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -19,6 +20,27 @@ use ui_common::in_task::InTask as _;
 
 #[cfg(test)]
 mod tests;
+
+/// The icon of the file type registered for `path`'s extension, else the plain
+/// page. Without the editor's registry, the types this plugin brings are known.
+fn file_icon(path: &Path, registry: Option<&FileTypeRegistry>) -> IconName {
+    let icon = match registry {
+        // By name alone: this is drawn on the UI thread, so it asks no disk.
+        Some(registry) => registry
+            .lookup_handle()
+            .load()
+            .file_type_by_extension(path)
+            .and_then(|id| registry.get_file_type(&id))
+            .map(|file_type| file_type.icon.clone()),
+        None => path.extension().and_then(|extension| {
+            crate::file_types::file_types()
+                .into_iter()
+                .find(|file_type| extension == file_type.extension.as_str())
+                .map(|file_type| file_type.icon)
+        }),
+    };
+    icon.unwrap_or(IconName::Page)
+}
 
 // Define actions for context menu
 actions!(
@@ -494,18 +516,12 @@ impl FileExplorer {
                 IconName::Folder
             }
         } else {
-            match entry.path.extension().and_then(|ext| ext.to_str()) {
-                Some("rs") => IconName::Code,
-                Some("js") | Some("ts") => IconName::Code,
-                Some("py") => IconName::Code,
-                Some("toml") | Some("json") => IconName::Settings,
-                Some("md") => IconName::Notes,
-                Some("txt") => IconName::Page,
-                Some("html") => IconName::Html5,
-                Some("css") => IconName::Css3,
-                Some("png") | Some("jpg") | Some("jpeg") | Some("gif") => IconName::MediaImage,
-                _ => IconName::Page,
-            }
+            // `try_read`: the manager's lock is held while an editor is created.
+            let manager = plugin_manager::global().and_then(|manager| manager.try_read());
+            file_icon(
+                &entry.path,
+                manager.as_ref().map(|manager| manager.file_type_registry()),
+            )
         }
     }
 
