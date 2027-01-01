@@ -153,3 +153,7 @@ CodeEditor.NotSavedUnreadable: "o arquivo não pôde ser lido, e salvar o substi
 "Markdown Document": "Documento Markdown"
 "Script Editor": "Editor de scripts"
 "Professional code editor with LSP support for multiple programming languages": "Editor de código profissional com suporte a LSP para várias linguagens de programação"
+"Indent With": "Recuar com"
+"What Tab and Enter indent with in a file that has no indented lines yet": "O que Tab e Enter usam para recuar em um arquivo que ainda não tem linhas recuadas"
+"Spaces": "Espaços"
+"Tabs": "Tabulações"
