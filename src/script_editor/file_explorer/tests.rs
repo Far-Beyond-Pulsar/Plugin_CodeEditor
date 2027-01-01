@@ -89,6 +89,10 @@ impl ui_common::file_tabs::FileTabs for OtherTabs {
         path.ends_with("kept.txt").then(|| "open".to_string())
     }
 
+    fn update_refused(&self, _: &[PathBuf], _: &App) -> Option<String> {
+        None
+    }
+
     fn renamed(&self, from: &Path, to: &Path, _: &mut App) {
         self.0
             .borrow_mut()
@@ -101,7 +105,6 @@ fn the_other_editors_are_asked_before_and_told_after(cx: &mut TestAppContext) {
     let _guard = lock_tests();
     cx.update(|cx| ui::init(cx));
     let told = std::rc::Rc::default();
-    cx.update(|cx| ui_common::file_tabs::install(OtherTabs(std::rc::Rc::clone(&told)), cx));
     let root = project("others", &["a.txt", "kept.txt", "x/c.txt"]);
     let (a, b, kept, x) = (
         root.join("a.txt"),
@@ -110,6 +113,8 @@ fn the_other_editors_are_asked_before_and_told_after(cx: &mut TestAppContext) {
         root.join("x"),
     );
     let (editor, cx) = open_tabs(&[], cx);
+    let other = OtherTabs(std::rc::Rc::clone(&told));
+    cx.update(|window, cx| ui_common::file_tabs::install(other, window.window_handle(), cx));
 
     rename(&editor, &kept, "new.txt", cx);
     cut_and_paste(&editor, &kept, &x, cx);
