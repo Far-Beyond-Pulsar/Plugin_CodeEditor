@@ -16,6 +16,28 @@ fn apply(cx: &mut VisualTestContext, change: FileChange) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn the_edit_host_finds_an_open_file_by_its_folder(cx: &mut TestAppContext) {
+    let _guard = crate::script_editor::ai::tools::lock_tests();
+    cx.update(|cx| ui::init(cx));
+    let root = std::env::temp_dir().join(format!("pulsar_open_in_{}", std::process::id()));
+    let folder = root.join("x");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    let (editor, cx) = open_tabs(&[file.clone()], cx);
+    let mut open_in = |path: &std::path::Path| {
+        cx.update(|_, cx| {
+            let host = cx.global::<pulsar_lsp::EditHost>().0.clone();
+            host.open_in(path, cx)
+        })
+    };
+    assert_eq!(open_in(&file), Some(file.clone()));
+    assert_eq!(open_in(&folder), Some(file.clone()));
+    assert_eq!(open_in(&root.join("x2")), None);
+    close(editor, cx);
+}
+
 /// The tab of `path`, when the dock has one.
 pub(super) fn tab(
     editor: &Entity<ScriptEditor>,
