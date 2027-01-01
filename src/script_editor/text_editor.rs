@@ -26,8 +26,8 @@ use gpui::*;
 use mockaco_diff::DiffRowKind;
 use mockaco_gpui::native::{EditorEvent, WgpuiEditorView};
 use mockaco_gpui::{
-    DiffSplitSurface, EditorSurface, IndentStyle, Language, SurfaceColor, SurfaceGeometry,
-    SurfaceTheme,
+    DiffSplitSurface, EditorSurface, IndentStyle, Language, PairRules, SurfaceColor,
+    SurfaceGeometry, SurfaceTheme,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -46,6 +46,14 @@ actions!(
         EditorPaste,
         EditorSelectAll,
         EditorUnfoldAll,
+        /// Comments or uncomments the selected lines.
+        EditorToggleLineComment,
+        EditorMoveLineUp,
+        EditorMoveLineDown,
+        EditorCopyLineUp,
+        EditorCopyLineDown,
+        EditorDeleteLine,
+        EditorToggleWordWrap,
         EditorSave,
         EditorCopyPath,
         EditorFind,
@@ -141,6 +149,9 @@ pub struct OpenFile {
     /// The read under way. The document is not shown, saved, shared or told
     /// to a language server until it ends.
     loading: Option<Task<()>>,
+    /// What was last read from or written to the file. Saving over anything
+    /// else asks first.
+    disk: Option<String>,
     /// The file is there but could not be read: saving would replace it.
     unreadable: bool,
     /// Disk content being brought into the view, which leaves it unmodified.
@@ -175,6 +186,14 @@ fn shown_content(path: &std::path::Path, read: Result<String, (String, bool)>) -
     }
 }
 
+/// Why a document was not written.
+enum SaveError {
+    /// The file no longer holds what was read or written here. Carries what
+    /// it holds now.
+    Changed(String),
+    Failed(String),
+}
+
 /// Names the notification of a failed save, one for each file.
 struct SaveFailed;
 
@@ -190,6 +209,12 @@ pub struct TextEditor {
     indent_with: IndentStyle,
     /// Whether source views show the minimap (`code_editor.minimap`).
     show_minimap: bool,
+    /// Whether source views wrap long lines (`code_editor.word_wrap`, then
+    /// Alt+Z).
+    word_wrap: bool,
+    /// Whether typing a bracket or quote closes it
+    /// (`code_editor.auto_close_brackets`).
+    auto_close: bool,
     open_files: Vec<OpenFile>,
     current_file_index: Option<usize>,
     applied_theme: Option<SurfaceTheme>,
@@ -282,6 +307,9 @@ impl TextEditor {
                 _ => IndentStyle::Spaces,
             },
             show_minimap: settings.boolean("minimap", true),
+            // Diff views keep one row per line, so the two sides stay level.
+            word_wrap: claim_open_slot && settings.boolean("word_wrap", false),
+            auto_close: settings.boolean("auto_close_brackets", true),
             open_files: Vec::new(),
             current_file_index: None,
             applied_theme: None,
@@ -325,6 +353,7 @@ impl TextEditor {
         cx: &mut Context<Self>,
     ) -> Entity<WgpuiEditorView> {
         let show_minimap = self.show_minimap;
+        let (word_wrap, auto_close) = (self.word_wrap, self.auto_close);
         let font = cx.try_global::<CodeFont>().cloned().unwrap_or_default();
         let theme = surface_theme(cx.theme(), ui_common::code_background::has_image(cx));
         let mut surface = EditorSurface::with_language(
@@ -334,10 +363,13 @@ impl TextEditor {
             Language::from_path(path),
         );
         surface.set_indent_fallback(self.indent_with);
+        surface.set_pair_rules(pair_rules(path));
+        surface.set_auto_close(auto_close);
         let view = cx.new(|cx| {
             let mut view = WgpuiEditorView::new(surface, cx);
             view.set_font(font.family, font.size, font.line_height);
             view.set_show_minimap(show_minimap, cx);
+            view.set_word_wrap(word_wrap, cx);
             view
         });
         view.update(cx, |view, cx| view.set_theme(theme, cx));
@@ -374,6 +406,7 @@ impl TextEditor {
             loading: None,
             unreadable: false,
             reloading: None,
+            disk: None,
             _subscription: subscription,
             _view_observer: view_observer,
         });
@@ -504,6 +537,7 @@ impl TextEditor {
         file.loaded = read.is_ok();
         let (content, unreadable) = shown_content(&path, read);
         file.unreadable = unreadable;
+        file.disk = file.loaded.then(|| content.clone());
         // Replaced, not edited: there is nothing to undo back to.
         file.view
             .update(cx, |view, cx| view.replace_text(content.clone(), cx));
@@ -538,6 +572,7 @@ impl TextEditor {
         self.push_file(path.clone(), view, loaded, cx);
         if let Some(file) = self.open_files.last_mut() {
             file.unreadable = unreadable;
+            file.disk = loaded.then(|| content.clone());
         }
         self.lsp_open_pending(cx);
         self.lsp_check(self.open_files.len() - 1, cx);
@@ -610,37 +645,146 @@ impl TextEditor {
         cx.notify();
     }
 
+    /// Writes file `index`. A file changed on disk since it was read is not
+    /// written: the person is asked what to do.
     fn save_file_at(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        self.try_save(index, cx).is_ok()
+    }
+
+    /// [`Self::save_file_at`], with why it did not write. What the person
+    /// needs to know or answer is shown.
+    fn try_save(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(file) = self.open_files.get(index) else {
-            return false;
+            return Err(rust_i18n::t!("CodeEditor.NoteNotOpen").to_string());
         };
         if file.loading.is_some() {
-            return false;
+            return Err(rust_i18n::t!("CodeEditor.LoadingEllipsis").to_string());
         }
         let path = file.path.clone();
+        match self.write_file(index, cx) {
+            Ok(()) => Ok(()),
+            Err(SaveError::Failed(reason)) => {
+                tracing::error!("Could not save {:?}: {}", path, reason);
+                self.report_save_failure(&path, &reason, cx);
+                Err(reason)
+            }
+            Err(SaveError::Changed(found)) => {
+                let view = self.open_files[index].view.entity_id();
+                self.ask_about_changed(view, found, cx);
+                Err(rust_i18n::t!("CodeEditor.ChangedOnDisk").to_string())
+            }
+        }
+    }
+
+    fn write_file(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), SaveError> {
+        let file = &self.open_files[index];
         if file.unreadable {
             let reason = rust_i18n::t!("CodeEditor.NotSavedUnreadable").to_string();
-            self.report_save_failure(&path, &reason, cx);
-            return false;
+            return Err(SaveError::Failed(reason));
         }
+        let path = file.path.clone();
         let content = file.view.read(cx).text();
-        match vfs::save_file(&path, content.as_bytes()) {
-            Ok(()) => {
-                self.open_files[index].is_modified = false;
-                if let Some(state) = self.open_files[index].shared.as_mut() {
-                    state.saved = Some(content.clone());
-                }
-                self.lsp_saved(index, &content, cx);
-                cx.emit(TextEditorEvent::FileSaved { path, content });
-                cx.notify();
-                true
+        match vfs::read_to_string(&path) {
+            Ok(found) if found != content && file.disk.as_ref() != Some(&found) => {
+                return Err(SaveError::Changed(found));
             }
-            Err(error) => {
-                tracing::error!("Could not save {:?}: {}", path, error);
-                self.report_save_failure(&path, &error.to_string(), cx);
-                false
-            }
+            Ok(_) => {}
+            // A file that is not there is written.
+            Err(_) if !vfs::exists(&path).unwrap_or(true) => {}
+            Err(error) => return Err(SaveError::Failed(error.to_string())),
         }
+        vfs::save_file(&path, content.as_bytes())
+            .map_err(|error| SaveError::Failed(error.to_string()))?;
+        let file = &mut self.open_files[index];
+        file.is_modified = false;
+        file.disk = Some(content.clone());
+        if let Some(state) = file.shared.as_mut() {
+            state.saved = Some(content.clone());
+        }
+        self.lsp_saved(index, &content, cx);
+        cx.emit(TextEditorEvent::FileSaved { path, content });
+        cx.notify();
+        Ok(())
+    }
+
+    /// The file of `view` holds `found`, which someone else wrote: ask
+    /// whether to overwrite it, take it, or leave both as they are.
+    fn ask_about_changed(&self, view: EntityId, found: String, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of_view(view) else {
+            return;
+        };
+        let path = &self.open_files[index].path;
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let editor = cx.weak_entity();
+        self.in_a_window(cx, move |window, cx| {
+            super::changed_prompt::ask(
+                name.clone(),
+                editor.clone(),
+                view,
+                found.clone(),
+                window,
+                cx,
+            )
+        });
+    }
+
+    /// Write over `found`, which the person agreed to lose.
+    pub(super) fn overwrite(&mut self, view: EntityId, found: String, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of_view(view) {
+            self.open_files[index].disk = Some(found);
+            self.save_file_at(index, cx);
+        }
+    }
+
+    /// Replace the document of `view` with what is on disk now.
+    pub(super) fn reload_from_disk(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of_view(view) else {
+            return;
+        };
+        let file = &mut self.open_files[index];
+        let path = file.path.clone();
+        match vfs::read_to_string(&path) {
+            Ok(disk) => {
+                let current = file.view.read(cx).text();
+                file.disk = Some(disk.clone());
+                if let Some(state) = file.shared.as_mut() {
+                    state.saved = Some(disk.clone());
+                }
+                if current == disk {
+                    file.is_modified = false;
+                } else {
+                    file.reloading = Some(disk.clone());
+                    shared::set_text(&file.view, &current, &disk, cx);
+                }
+                cx.notify();
+            }
+            Err(error) => self.report_save_failure(&path, &error.to_string(), cx),
+        }
+    }
+
+    /// Run `show` in the editor's window, or the one in use when that has
+    /// closed. Deferred: a save often runs inside an update of that window.
+    fn in_a_window(&self, cx: &mut Context<Self>, show: impl Fn(&mut Window, &mut App) + 'static) {
+        let own = self.window;
+        cx.defer(move |cx| {
+            for window in std::iter::once(own).chain(cx.active_window()) {
+                let shown = window.update(cx, |_, window, cx| {
+                    if window.root::<ui::Root>().flatten().is_none() {
+                        return false;
+                    }
+                    show(window, cx);
+                    true
+                });
+                if matches!(shown, Ok(true)) {
+                    return;
+                }
+            }
+            tracing::warn!("no window can show a question or message about a file");
+        });
     }
 
     /// Tell the person that `path` was not saved, and why. The notification
@@ -652,27 +796,13 @@ impl TextEditor {
             .to_string_lossy();
         let message = rust_i18n::t!("CodeEditor.SaveFailed", name = name, error = reason);
         let message = message.to_string();
+        tracing::warn!("{message}");
         let key = SharedString::from(path.to_string_lossy().into_owned());
-        let own = self.window;
-        // Deferred: a save often runs inside an update of that window.
-        cx.defer(move |cx| {
-            // Its own window, or the one in use when that has closed.
-            for window in std::iter::once(own).chain(cx.active_window()) {
-                let shown = window.update(cx, |_, window, cx| {
-                    if window.root::<ui::Root>().flatten().is_none() {
-                        return false;
-                    }
-                    let note = Notification::error(message.clone())
-                        .id1::<SaveFailed>(key.clone())
-                        .autohide(false);
-                    window.push_notification(note, cx);
-                    true
-                });
-                if matches!(shown, Ok(true)) {
-                    return;
-                }
-            }
-            tracing::warn!("no window can show a failed save: {message}");
+        self.in_a_window(cx, move |window, cx| {
+            let note = Notification::error(message.clone())
+                .id1::<SaveFailed>(key.clone())
+                .autohide(false);
+            window.push_notification(note, cx);
         });
     }
 
@@ -683,6 +813,51 @@ impl TextEditor {
             .filter(|file| file.is_modified)
             .map(|file| file.path.clone())
             .collect()
+    }
+
+    /// Whether lines are wrapped.
+    pub fn word_wrap(&self) -> bool {
+        self.word_wrap
+    }
+
+    /// Turns word wrap on or off for this editor's open files, and those it
+    /// opens next.
+    pub fn toggle_word_wrap(&mut self, cx: &mut Context<Self>) {
+        self.word_wrap = !self.word_wrap;
+        let wrap = self.word_wrap;
+        for file in &self.open_files {
+            file.view
+                .update(cx, |view, cx| view.set_word_wrap(wrap, cx));
+        }
+        cx.notify();
+    }
+
+    /// Saves every file with unsaved changes. Every one is tried, and each
+    /// that fails is named with why.
+    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.save_paths(&self.unsaved_paths(), cx)
+    }
+
+    pub(crate) fn save_paths(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut failed = Vec::new();
+        for path in paths {
+            let Some(index) = self.open_files.iter().position(|file| &file.path == path) else {
+                continue;
+            };
+            if let Err(why) = self.try_save(index, cx) {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                failed.push(format!("{}: {why}", name.to_string_lossy()));
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
     }
 
     pub fn save_current_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -988,6 +1163,32 @@ pub mod module_{m} {{
         lines += chunk.bytes().filter(|b| *b == b'\n').count();
     }
     vfs::save_file(path, &out).map_err(std::io::Error::other)
+}
+
+/// The brackets and quotes of the file at `path`. Quotes are left out where
+/// they often stand alone: Rust's lifetimes, and apostrophes in prose.
+fn pair_rules(path: &std::path::Path) -> PairRules {
+    let brackets = vec![('(', ')'), ('[', ']'), ('{', '}')];
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let quotes: &[char] = match Language::from_path(path) {
+        Language::Plain => &[],
+        _ => match extension.as_str() {
+            "md" | "markdown" => &[],
+            "rs" => &['"'],
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => &['"', '\'', '`'],
+            _ => &['"', '\''],
+        },
+    };
+    let mut auto_close = brackets.clone();
+    auto_close.extend(quotes.iter().map(|&quote| (quote, quote)));
+    PairRules {
+        brackets,
+        auto_close,
+    }
 }
 
 fn surface_color_from_hsla(color: Hsla) -> SurfaceColor {

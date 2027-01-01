@@ -118,7 +118,9 @@ pub(super) fn file_types() -> Vec<FileTypeDefinition> {
                 icon: ui::IconName::Code,
                 color: gpui::rgb(0x9E9E9E).into(),
                 structure: FileStructure::Standalone,
-                default_content: json!(format!("// New {} file\n", language.display_name)),
+                // The language's comment syntax is not known here. Not empty:
+                // that would take the type out of the New menu.
+                default_content: json!("\n"),
                 creation_directory: None,
                 cook: plugin_editor_api::file_types::copy_file_for_cook,
 
@@ -139,4 +141,17 @@ pub(super) fn editors() -> Vec<EditorMetadata> {
             .map(|file_type| file_type.id)
             .collect(),
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn registry_languages_start_without_a_comment_and_stay_creatable() {
+        for file_type in super::file_types() {
+            assert!(file_type.is_creatable(), "{}", file_type.extension);
+            if file_type.id.as_str().starts_with("language_") {
+                assert_eq!(file_type.default_content, serde_json::json!("\n"));
+            }
+        }
+    }
 }

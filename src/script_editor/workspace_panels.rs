@@ -4,17 +4,20 @@ use super::ai::{AssistKind, InlineAssist, InlineAssistEvent};
 use super::text_editor::{
     EditorAddCursorAbove, EditorAddCursorBelow, EditorAddNextOccurrence, EditorAiAsk,
     EditorAiDocument, EditorAiEdit, EditorAiExplain, EditorAiFix, EditorAiTests, EditorCloseBar,
-    EditorCopy, EditorCopyPath, EditorCut, EditorFind, EditorFindNext, EditorFindPrevious,
-    EditorFormatDocument, EditorFormatSelection, EditorGenerateStressFile, EditorGoToDefinition,
-    EditorGoToLine, EditorGoToReferences, EditorGoToSymbol, EditorGoToWorkspaceSymbol, EditorPaste,
+    EditorCopy, EditorCopyLineDown, EditorCopyLineUp, EditorCopyPath, EditorCut, EditorDeleteLine,
+    EditorFind, EditorFindNext, EditorFindPrevious, EditorFormatDocument, EditorFormatSelection,
+    EditorGenerateStressFile, EditorGoToDefinition, EditorGoToLine, EditorGoToReferences,
+    EditorGoToSymbol, EditorGoToWorkspaceSymbol, EditorMoveLineDown, EditorMoveLineUp, EditorPaste,
     EditorRedo, EditorRenameSymbol, EditorReplace, EditorSave, EditorSelectAll,
     EditorServerCommand, EditorToggleFindCase, EditorToggleFindRegex, EditorToggleFindWholeWord,
-    EditorUndo, EditorUnfoldAll, LocationItem, TextEditor,
+    EditorToggleLineComment, EditorToggleWordWrap, EditorUndo, EditorUnfoldAll, LocationItem,
+    TextEditor,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use mockaco_core::{CaseSensitivity, SearchQuery};
 use mockaco_gpui::native::{EditorEvent, WgpuiEditorView};
+use mockaco_gpui::EditCommand;
 use rust_i18n::t;
 use std::path::PathBuf;
 use ui::{
@@ -48,6 +51,13 @@ pub(crate) fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("shift-alt-f", EditorFormatDocument, context),
         KeyBinding::new("ctrl-k ctrl-f", EditorFormatSelection, context),
         KeyBinding::new("ctrl-d", EditorAddNextOccurrence, context),
+        KeyBinding::new("secondary-/", EditorToggleLineComment, context),
+        KeyBinding::new("alt-up", EditorMoveLineUp, context),
+        KeyBinding::new("alt-down", EditorMoveLineDown, context),
+        KeyBinding::new("shift-alt-up", EditorCopyLineUp, context),
+        KeyBinding::new("shift-alt-down", EditorCopyLineDown, context),
+        KeyBinding::new("secondary-shift-k", EditorDeleteLine, context),
+        KeyBinding::new("alt-z", EditorToggleWordWrap, context),
         KeyBinding::new("ctrl-t", EditorGoToWorkspaceSymbol, context),
         // In a shared file, undo takes back this participant's own edits only,
         // so it must not reach the view's history.
@@ -472,6 +482,12 @@ impl FilePanel {
     }
 
     /// Flips one of the find bar's switches and searches again.
+    /// A command on the text, from its key or the menus.
+    fn run(&mut self, command: EditCommand, cx: &mut Context<Self>) {
+        self.view
+            .update(cx, |view, cx| view.run_command(command, cx));
+    }
+
     fn toggle_find(&mut self, switch: fn(&mut FindBar) -> &mut bool, cx: &mut Context<Self>) {
         if let Some(Bar::Find(find)) = &mut self.bar {
             let value = switch(find);
@@ -979,6 +995,29 @@ impl Render for FilePanel {
             .on_action(cx.listener(|this, _: &EditorUnfoldAll, _, cx| {
                 this.view.update(cx, |view, cx| view.unfold_all(cx))
             }))
+            .on_action(cx.listener(|this, _: &EditorToggleLineComment, _, cx| {
+                this.run(EditCommand::ToggleLineComment, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EditorMoveLineUp, _, cx| {
+                this.run(EditCommand::MoveLineUp, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EditorMoveLineDown, _, cx| {
+                this.run(EditCommand::MoveLineDown, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EditorCopyLineUp, _, cx| {
+                this.run(EditCommand::CopyLineUp, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EditorCopyLineDown, _, cx| {
+                this.run(EditCommand::CopyLineDown, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EditorDeleteLine, _, cx| {
+                this.run(EditCommand::DeleteLine, cx)
+            }))
+            .on_action(cx.listener(|this, _: &EditorToggleWordWrap, _, cx| {
+                if let Some(editor) = this.text_editor.upgrade() {
+                    editor.update(cx, |editor, cx| editor.toggle_word_wrap(cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &EditorSave, _, cx| {
                 this.with_editor(cx, |editor, path, cx| {
                     editor.save_path(path, cx);
@@ -1208,6 +1247,20 @@ impl Panel for FilePanel {
 
     fn tab_unsaved(&self, cx: &App) -> bool {
         self.is_modified(cx)
+    }
+
+    fn can_save_tab(&self, _cx: &App) -> bool {
+        true
+    }
+
+    fn save_tab(&mut self, _window: &mut Window, cx: &mut App) -> ui::dock::SaveTab {
+        let document = self.document();
+        let saved = self.text_editor.update(cx, |editor, cx| {
+            let paths: Vec<_> = editor.path_of(document).into_iter().collect();
+            editor.save_paths(&paths, cx)
+        });
+        // Without its editor there is nothing to write it.
+        Task::ready(saved.unwrap_or_else(|error| Err(error.to_string())))
     }
 
     fn panel_file_path(&self, _cx: &App) -> Option<PathBuf> {
