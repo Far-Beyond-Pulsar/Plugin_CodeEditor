@@ -41,6 +41,17 @@ pub(in crate::script_editor) fn unsaved_at(from: &Path, to: &Path, cx: &App) -> 
     })
 }
 
+/// The open file that is `path` or, when that is a folder, in it.
+pub(in crate::script_editor) fn open_in(path: &Path, cx: &App) -> Option<PathBuf> {
+    sharing_editors(cx).into_iter().find_map(|editor| {
+        let files = &editor.read(cx).open_files;
+        files
+            .iter()
+            .find(|file| holds(path, &file.path))
+            .map(|file| file.path.clone())
+    })
+}
+
 /// `from`, a file or a folder, is now `to` on disk.
 pub(in crate::script_editor) fn renamed(from: &Path, to: &Path, cx: &mut App) {
     let editors = sharing_editors(cx);
@@ -228,6 +239,12 @@ fn contains(root: &Path, path: &Path) -> bool {
         .is_some_and(|(path, root)| starts_with(&path, &root))
 }
 
+/// Whether `open` is `path` or in it. A path that is not Unicode is only found by
+/// its own name.
+fn holds(path: &Path, open: &Path) -> bool {
+    contains(path, open) || path_key(path) == path_key(open)
+}
+
 /// Whether a rename of `from` to `to` puts something else at `path`. A rename
 /// that only changes case does not: `path` is then in both.
 fn replaces(from: &Path, to: &Path, path: &Path) -> bool {
@@ -287,6 +304,17 @@ mod tests {
         assert_eq!(renamed("/p/src/a.rs", "/", "/q"), None);
         assert!(contains(Path::new("/p/src"), Path::new("/p/src/a.rs")));
         assert!(!contains(Path::new("/p/sr"), Path::new("/p/src/a.rs")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_open_file_whose_name_is_not_unicode_holds_that_name() {
+        use std::os::windows::ffi::OsStringExt as _;
+        let name = std::ffi::OsString::from_wide(&[0xD800, 0x61]);
+        let open = Path::new(r"C:\p").join(name);
+        assert!(open.to_str().is_none());
+        assert!(holds(&open, &open));
+        assert!(!holds(Path::new(r"C:\p\a"), &open));
     }
 
     #[cfg(windows)]
