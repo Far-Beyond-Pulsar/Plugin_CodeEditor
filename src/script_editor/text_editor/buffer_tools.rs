@@ -24,6 +24,14 @@ impl TextEditor {
                 let alive = this
                     .update(cx, |this, cx| {
                         let reply = request.reply.clone();
+                        // A save answers when it is written. It is taken before
+                        // a pending load is finished below: a file that is
+                        // loading is refused.
+                        if let BufferOp::Save { until } = request.op {
+                            let path = this.path_of_tab(request.path);
+                            this.save_for_tool(&path, until, reply, cx);
+                            return;
+                        }
                         let answer = this.answer_buffer_request(request, cx);
                         reply.send(answer).ok();
                     })
@@ -40,6 +48,7 @@ impl TextEditor {
                 crate::script_editor::ai::tools::unregister(&file.path);
             }
             crate::script_editor::ai::tools::unregister_open_handler(this.ai_open_handler_id);
+            crate::script_editor::ai::tools::unregister_editor(this.ai_open_handler_id);
         })
         .detach();
     }
@@ -77,6 +86,7 @@ impl TextEditor {
                         "unsaved_changes": file.is_modified,
                         "active": active.as_ref() == Some(&file.path),
                         "reviewing_a_proposal": file.view.read(cx).is_reviewing(),
+                        "on_disk": file.on_disk_name(),
                     })
                 })
                 .collect();
@@ -102,6 +112,7 @@ impl TextEditor {
             .ok_or_else(|| format!("{} is not open.", path.display()))?;
         match op {
             BufferOp::OpenFiles => unreachable!("answered above"),
+            BufferOp::Save { .. } => unreachable!("answered by the request loop"),
             BufferOp::Open => unreachable!("answered above"),
             BufferOp::Read {
                 start_line,

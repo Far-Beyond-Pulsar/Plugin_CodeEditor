@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tool_registry::{DynamicTool, ToolContext, ToolEffect, ToolRegistry};
 
 /// How long a tool waits for the UI thread before giving up.
@@ -38,6 +38,11 @@ pub(crate) enum BufferOp {
     /// a file that is not open yet (see [`request_open`]).
     Open,
     OpenFiles,
+    /// Write the buffer to its file (`text_editor/save_tool.rs`). Not begun
+    /// after `until`, when the tool has given up.
+    Save {
+        until: Instant,
+    },
     Read {
         start_line: Option<usize>,
         end_line: Option<usize>,
@@ -71,6 +76,164 @@ type Senders = HashMap<String, (PathBuf, UnboundedSender<BufferRequest>)>;
 fn senders() -> &'static Mutex<Senders> {
     static SENDERS: OnceLock<Mutex<Senders>> = OnceLock::new();
     SENDERS.get_or_init(Default::default)
+}
+
+/// The working editors by their ids, also those whose files another editor
+/// opened too: the tools that answer for every tab ask each.
+type Editors = std::collections::BTreeMap<u64, UnboundedSender<BufferRequest>>;
+
+fn editors() -> &'static Mutex<Editors> {
+    static EDITORS: OnceLock<Mutex<Editors>> = OnceLock::new();
+    EDITORS.get_or_init(Default::default)
+}
+
+pub(crate) fn register_editor(id: u64, sender: UnboundedSender<BufferRequest>) {
+    if let Ok(mut editors) = editors().lock() {
+        editors.insert(id, sender);
+    }
+}
+
+pub(crate) fn unregister_editor(id: u64) {
+    if let Ok(mut editors) = editors().lock() {
+        editors.remove(&id);
+    }
+}
+
+/// A tab as its editor lists it, and where to reach that editor.
+struct Tab {
+    editor: UnboundedSender<BufferRequest>,
+    listed: Value,
+}
+
+impl Tab {
+    fn path(&self) -> &str {
+        self.listed["path"].as_str().unwrap_or_default()
+    }
+
+    fn unsaved(&self) -> bool {
+        self.listed["unsaved_changes"] == true
+    }
+}
+
+/// Every open tab of every editor.
+fn open_tabs() -> Result<Vec<Tab>> {
+    let senders: Vec<_> = editors()
+        .lock()
+        .map_err(|_| anyhow!("The editor registry is unavailable."))?
+        .values()
+        .cloned()
+        .collect();
+    let mut tabs = Vec::new();
+    for sender in senders {
+        let (reply, answer) = mpsc::channel();
+        let request = BufferRequest {
+            path: PathBuf::new(),
+            op: BufferOp::OpenFiles,
+            reply,
+        };
+        // An editor that is gone has no tabs.
+        if sender.unbounded_send(request).is_err() {
+            continue;
+        }
+        let mut listed = match answer.recv_timeout(REPLY_TIMEOUT) {
+            Ok(listed) => listed.map_err(|message| anyhow!(message))?,
+            Err(mpsc::RecvTimeoutError::Disconnected) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => bail!("An editor did not answer in time."),
+        };
+        if let Some(files) = listed.get_mut("files").and_then(Value::as_array_mut) {
+            tabs.extend(std::mem::take(files).into_iter().map(|listed| Tab {
+                editor: sender.clone(),
+                listed,
+            }));
+        }
+    }
+    Ok(tabs)
+}
+
+/// The tabs as `code_editor_list_open_files` answers them. Where there are
+/// several editors, `active` is the file the chat is about.
+fn listed_tabs(bound: Option<&Path>) -> Result<Vec<Value>> {
+    let several = editors().lock().is_ok_and(|editors| editors.len() > 1);
+    let mut tabs: Vec<Value> = open_tabs()?.into_iter().map(|tab| tab.listed).collect();
+    if several {
+        for tab in &mut tabs {
+            let active = bound.is_some_and(|bound| {
+                tab["path"]
+                    .as_str()
+                    .is_some_and(|path| key(Path::new(path)) == key(bound))
+            });
+            tab["active"] = json!(active);
+        }
+    }
+    Ok(tabs)
+}
+
+/// The tab `code_editor_save` is about: the one of `path`, which has to be
+/// open, or else the only open file with unsaved edits. A file open in two
+/// editors is saved from the one that has the edits.
+fn save_target(args: &Value) -> Result<Tab> {
+    let mut tabs = open_tabs()?;
+    if let Some(path) = args.get("path").and_then(Value::as_str) {
+        let path = PathBuf::from(path);
+        let path = match project_root() {
+            Some(root) if path.is_relative() && !vfs::is_cloud_path(&path) => root.join(path),
+            _ => path,
+        };
+        let wanted = key(&path);
+        let real = resolved(&path).map(|path| key(&path));
+        let open: Vec<String> = tabs.iter().map(|tab| tab.path().to_owned()).collect();
+        tabs.retain(|tab| {
+            let tab = Path::new(tab.path());
+            key(tab) == wanted
+                || real.is_some() && resolved(tab).map(|tab| key(&tab)) == real
+        });
+        if tabs.is_empty() {
+            bail!(
+                "{} is not open in the code editor, so nothing was written. Open: {}.",
+                path.display(),
+                named(&open)
+            );
+        }
+        if tabs.iter().any(Tab::unsaved) {
+            tabs.retain(Tab::unsaved);
+        }
+    } else {
+        tabs.retain(Tab::unsaved);
+        if tabs.is_empty() {
+            bail!("No open file has unsaved edits, so nothing was written.");
+        }
+    }
+    let mut paths: Vec<String> = tabs.iter().map(|tab| tab.path().to_owned()).collect();
+    paths.sort();
+    paths.dedup_by_key(|path| key(Path::new(path)));
+    if paths.len() > 1 {
+        bail!(
+            "Several open files have unsaved edits; pass `path`: {}.",
+            named(&paths)
+        );
+    }
+    if tabs.len() > 1 && tabs[0].unsaved() {
+        bail!(
+            "{} has unsaved edits in {} tabs, so nothing was written. The user has to choose.",
+            paths[0],
+            tabs.len()
+        );
+    }
+    Ok(tabs.swap_remove(0))
+}
+
+/// The first few of `paths`, and how many there are besides.
+fn named(paths: &[String]) -> String {
+    const SHOWN: usize = 10;
+    match paths {
+        [] => "nothing".to_owned(),
+        _ if paths.len() <= SHOWN => paths.join(", "),
+        _ => format!(
+            "{} and {} more",
+            paths[..SHOWN].join(", "),
+            paths.len() - SHOWN
+        ),
+    }
 }
 
 /// Paths compare equal across `\` / `/`, the Windows verbatim prefix and, on
@@ -209,6 +372,9 @@ pub(crate) fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
     if let Ok(mut map) = senders().lock() {
         map.clear();
     }
+    if let Ok(mut map) = editors().lock() {
+        map.clear();
+    }
     *test_project() = None;
     guard
 }
@@ -289,8 +455,17 @@ fn call(path: &Path, op: BufferOp) -> Result<Value> {
                 path.display()
             )
         })?;
+    call_editor(&sender, path, op)
+}
+
+/// [`call`] to a chosen editor.
+fn call_editor(
+    editor: &UnboundedSender<BufferRequest>,
+    path: &Path,
+    op: BufferOp,
+) -> Result<Value> {
     let (reply, answer) = mpsc::channel();
-    sender
+    editor
         .unbounded_send(BufferRequest {
             path: path.to_path_buf(),
             op,
@@ -318,7 +493,7 @@ fn closed_text(path: &Path) -> Result<String> {
 /// `path` with links resolved. A file may not be on disk (yet), nor its
 /// folders: then the nearest folder that is gets resolved. None for a link that
 /// leads nowhere.
-fn resolved(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolved(path: &Path) -> Option<PathBuf> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {
@@ -421,24 +596,50 @@ fn registry() -> &'static ToolRegistry {
 
         add(DynamicTool::builder("code_editor_list_open_files")
             .description(
-                "List the files open in the code editor, with whether each has unsaved edits. \
-                 The first step when the user refers to \"the file\" or \"this code\".",
+                "List the files open in the code editor, every tab, with whether each has unsaved \
+                 edits, and `on_disk`: whether the file still holds what the tab last read or \
+                 wrote (`same`, `changed`, `removed`, or `unknown` for a file that is not \
+                 watched, such as one outside the project). A tab with no unsaved edits reloads \
+                 by itself when another program writes its file. The first step when the user \
+                 refers to \"the file\" or \"this code\".",
             )
             .category("code_editor")
             .effect(ToolEffect::ReadOnly)
             .parameters(json!({ "type": "object", "properties": {} }))
             .handler(|_, ctx| {
-                let path = {
-                    let map = senders()
-                        .lock()
-                        .map_err(|_| anyhow!("The editor registry is unavailable."))?;
-                    ctx.current_file
-                        .clone()
-                        .filter(|path| map.contains_key(&key(path)))
-                        .or_else(|| map.values().next().map(|(path, _)| path.clone()))
-                        .ok_or_else(|| anyhow!("No file is open in the code editor."))?
-                };
-                call(&path, BufferOp::OpenFiles)
+                let files = listed_tabs(ctx.current_file.as_deref())?;
+                if files.is_empty() {
+                    bail!("No file is open in the code editor.");
+                }
+                Ok(json!({ "files": files }))
+            })
+            .build());
+
+        add(DynamicTool::builder("code_editor_save")
+            .description(
+                "Write one open file to disk as the editor shows it, which includes what the user \
+                 typed and had not saved. Pass `path`, or none when only one open file has unsaved \
+                 edits. There is no undo. Nothing is written for a file that is not open, is still \
+                 loading or could not be read, has a proposal under review, or has changed on disk \
+                 since the editor read it. An accepted proposal changes only the editor's text, so \
+                 save before building or running it.",
+            )
+            .category("code_editor")
+            .effect(ToolEffect::Destructive)
+            .parameters(json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Open file to save. Defaults to the only one with unsaved edits."
+                    }
+                }
+            }))
+            .handler(|args, _| {
+                let tab = save_target(&args)?;
+                let until = Instant::now() + REPLY_TIMEOUT;
+                let path = PathBuf::from(tab.path());
+                call_editor(&tab.editor, &path, BufferOp::Save { until })
             })
             .build());
 
