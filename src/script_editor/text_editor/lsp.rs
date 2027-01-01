@@ -61,6 +61,9 @@ pub(super) struct LspClient {
 struct CompletionStore {
     request: u64,
     items: Arc<Vec<Value>>,
+    /// Where it was asked for, when the server said that typing on can bring
+    /// more than it sent (`isIncomplete`).
+    incomplete: Option<(String, TextPosition)>,
 }
 
 impl TextEditor {
@@ -528,14 +531,17 @@ impl TextEditor {
         };
         let server_triggers = server.read(cx).completion_trigger_characters();
         let mut params = position_params(&uri, request.position);
-        // Only the characters the server registered go as trigger characters;
-        // the rest (space, comma, brackets...) are ordinary invocations.
-        params["context"] = match trigger.filter(|c| server_triggers.contains(c)) {
-            Some(character) => {
-                json!({ "triggerKind": 2, "triggerCharacter": character.to_string() })
-            }
-            None => json!({ "triggerKind": 1 }),
-        };
+        let after_incomplete = self
+            .lsp
+            .as_ref()
+            .and_then(|client| client.completions.as_ref())
+            .and_then(|store| store.incomplete.as_ref())
+            .is_some_and(|(asked_uri, asked)| {
+                *asked_uri == uri
+                    && asked.line == request.position.line
+                    && asked.column <= request.position.column
+            });
+        params["context"] = completion_context(trigger, &server_triggers, after_incomplete);
         let Ok(first) = server
             .read(cx)
             .send_request_async("textDocument/completion", params.clone())
@@ -571,9 +577,12 @@ impl TextEditor {
             };
             // A busy response holds thousands of items; turn them into menu
             // entries off the UI thread.
-            let parsed = cx
+            let (parsed, incomplete) = cx
                 .background_executor()
-                .spawn(async move { parse_completions(response) })
+                .spawn(async move {
+                    let incomplete = is_incomplete(&response);
+                    (parse_completions(response), incomplete)
+                })
                 .await;
             tracing::info!(
                 "completion {uri} @ {}:{} -> {} items",
@@ -589,6 +598,7 @@ impl TextEditor {
                     client.completions = Some(CompletionStore {
                         request: request.id,
                         items,
+                        incomplete: incomplete.then_some((uri, request.position)),
                     });
                     client.resolved_edits.clear();
                 }
@@ -1710,6 +1720,29 @@ fn signature_markdown(response: &Value) -> Option<String> {
     Some(markdown)
 }
 
+/// Why completion is asked for, as the protocol says it. Only the characters
+/// the server registered go as trigger characters; the rest (space, comma,
+/// brackets...) are ordinary invocations, or, typing on after a partial list,
+/// asking for the rest of it.
+fn completion_context(
+    trigger: Option<char>,
+    server_triggers: &[char],
+    after_incomplete: bool,
+) -> Value {
+    match trigger.filter(|c| server_triggers.contains(c)) {
+        Some(character) => {
+            json!({ "triggerKind": 2, "triggerCharacter": character.to_string() })
+        }
+        None if trigger.is_none() && after_incomplete => json!({ "triggerKind": 3 }),
+        None => json!({ "triggerKind": 1 }),
+    }
+}
+
+/// Whether the server left items out of this list.
+fn is_incomplete(response: &Value) -> bool {
+    response["result"]["isIncomplete"] == true
+}
+
 fn parse_completions(mut response: Value) -> Option<(Arc<Vec<Value>>, Vec<CompletionEntry>)> {
     let items = match response.get_mut("result")?.take() {
         Value::Array(items) => items,
@@ -1873,6 +1906,22 @@ mod tests {
         assert_eq!(
             hover_markdown(&json!({ "result": { "contents": "  " } })),
             None
+        );
+    }
+
+    #[test]
+    fn typing_on_after_a_partial_list_asks_for_the_rest_of_it() {
+        let partial = json!({ "result": { "isIncomplete": true, "items": [] } });
+        assert!(is_incomplete(&partial));
+        assert!(!is_incomplete(&json!({ "result": [] })));
+        assert!(!is_incomplete(&json!({ "result": null })));
+
+        assert_eq!(completion_context(None, &['.'], true)["triggerKind"], 3);
+        assert_eq!(completion_context(None, &['.'], false)["triggerKind"], 1);
+        // A trigger character starts a new list.
+        assert_eq!(
+            completion_context(Some('.'), &['.'], true)["triggerKind"],
+            2
         );
     }
 
