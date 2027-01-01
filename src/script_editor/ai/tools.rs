@@ -662,15 +662,18 @@ pub fn ai_tools() -> Vec<AiToolDefinition> {
         .collect()
 }
 
-/// The tools for `file_path`: all of them for the file types the editor opens.
+/// The tools for `file_path`: all of them for the files the editor opens,
+/// that is the file types it registers (the languages' among them) and any
+/// file that is open in it now.
 pub fn capabilities_for_file(file_path: &Path) -> Vec<String> {
-    let supported = file_path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(extension, "rs" | "js" | "ts" | "py" | "lua" | "toml" | "md")
-        });
-    if !supported {
+    let registered = || {
+        file_path.extension().is_some_and(|extension| {
+            crate::file_types::file_types()
+                .iter()
+                .any(|file_type| extension == file_type.extension.as_str())
+        })
+    };
+    if !is_open(file_path) && !registered() {
         return Vec::new();
     }
     registry().names().into_iter().map(str::to_owned).collect()
@@ -867,6 +870,28 @@ mod tests {
             .any(|tool| tool.name == "code_editor_propose_edit"));
         assert!(capabilities_for_file(Path::new("x.rs")).len() >= 7);
         assert!(capabilities_for_file(Path::new("x.png")).is_empty());
+    }
+
+    #[test]
+    fn every_file_the_editor_opens_gets_the_tools() {
+        let _guard = lock_tests();
+        let all = registry().names().len();
+        for file_type in crate::file_types::file_types() {
+            let path = PathBuf::from(format!("x.{}", file_type.extension));
+            assert_eq!(capabilities_for_file(&path).len(), all, "{path:?}");
+        }
+        // A language a plugin registers (`moves_tests`).
+        assert_eq!(capabilities_for_file(Path::new("x.mvt")).len(), all);
+        assert!(capabilities_for_file(Path::new("Makefile")).is_empty());
+
+        // A type nothing registers counts while it is open.
+        let json = Path::new("/nowhere/open.json");
+        assert!(capabilities_for_file(json).is_empty());
+        let (sender, _receiver) = futures::channel::mpsc::unbounded();
+        register(json, sender);
+        assert_eq!(capabilities_for_file(json).len(), all);
+        unregister(json);
+        assert!(capabilities_for_file(json).is_empty());
     }
 
     #[test]

@@ -665,7 +665,7 @@ impl TextEditor {
             return Err(rust_i18n::t!("CodeEditor.LoadingEllipsis").to_string());
         }
         let path = file.path.clone();
-        match self.write_file(index, cx) {
+        match self.write_to_disk(index, cx) {
             Ok(()) => Ok(()),
             Err(SaveError::Failed(reason)) => {
                 tracing::error!("Could not save {:?}: {}", path, reason);
@@ -680,7 +680,7 @@ impl TextEditor {
         }
     }
 
-    fn write_file(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), SaveError> {
+    fn write_to_disk(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), SaveError> {
         let file = &self.open_files[index];
         if file.unreadable {
             let reason = rust_i18n::t!("CodeEditor.NotSavedUnreadable").to_string();
