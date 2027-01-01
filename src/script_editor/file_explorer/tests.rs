@@ -281,3 +281,26 @@ fn a_tab_with_unsaved_edits_keeps_its_name_without_a_file(cx: &mut TestAppContex
     assert!(tab(&editor, &root.join("c.txt"), cx).is_some());
     close(editor, cx);
 }
+
+#[test]
+fn a_file_shows_the_icon_of_its_registered_type() {
+    let mut registry = FileTypeRegistry::new();
+    let mut file_type = crate::file_types::file_types().remove(0);
+    file_type.extension = "zzz".into();
+    file_type.icon = IconName::Notes;
+    registry.register(file_type, plugin_editor_api::PluginId::new("test"));
+
+    let icon = |name: &str| file_icon(Path::new(name), Some(&registry));
+    assert!(matches!(icon("a.zzz"), IconName::Notes));
+    // Nothing registers these here, whatever the explorer once listed.
+    assert!(matches!(icon("a.rs"), IconName::Page));
+    assert!(matches!(icon("a.html"), IconName::Page));
+    assert!(matches!(icon("Makefile"), IconName::Page));
+
+    // Without the editor's registry, the plugin's own types.
+    assert!(matches!(file_icon(Path::new("a.rs"), None), IconName::Code));
+    assert!(matches!(
+        file_icon(Path::new("a.png"), None),
+        IconName::Page
+    ));
+}
