@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tool_registry::{DynamicTool, ToolContext, ToolRegistry};
+use tool_registry::{DynamicTool, ToolContext, ToolEffect, ToolRegistry};
 
 /// How long a tool waits for the UI thread before giving up.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -425,6 +425,7 @@ fn registry() -> &'static ToolRegistry {
                  The first step when the user refers to \"the file\" or \"this code\".",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({ "type": "object", "properties": {} }))
             .handler(|_, ctx| {
                 let path = {
@@ -449,6 +450,7 @@ fn registry() -> &'static ToolRegistry {
                  — a closed file has no unsaved edits — and the result says which.",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -485,6 +487,7 @@ fn registry() -> &'static ToolRegistry {
                  range, and the caret position. Use it when the user says \"this\" or \"the selected code\".",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({ "type": "object", "properties": { "path": path_schema() } }))
             .handler(|args, ctx| call(&target(ctx, &args)?, BufferOp::Selection))
             .build());
@@ -496,6 +499,7 @@ fn registry() -> &'static ToolRegistry {
                  servers attached; the answer says so instead of opening it.",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({ "type": "object", "properties": { "path": path_schema() } }))
             .handler(|args, ctx| {
                 let path = target(ctx, &args)?;
@@ -526,6 +530,7 @@ fn registry() -> &'static ToolRegistry {
                  pending per file.",
             )
             .category("code_editor")
+            .effect(ToolEffect::Writes)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -586,6 +591,7 @@ fn registry() -> &'static ToolRegistry {
                  review can be shown; focus is not stolen.",
             )
             .category("code_editor")
+            .effect(ToolEffect::Writes)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -613,6 +619,7 @@ fn registry() -> &'static ToolRegistry {
         add(DynamicTool::builder("code_editor_go_to")
             .description("Scroll the editor to a line and put the caret there.")
             .category("code_editor")
+            .effect(ToolEffect::Writes)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -643,11 +650,14 @@ pub fn ai_tools() -> Vec<AiToolDefinition> {
         .definitions()
         .into_iter()
         .map(|def| {
-            let tool = AiToolDefinition::new(def.name, def.description, def.parameters_schema);
-            match def.category {
-                Some(category) => tool.with_category(category),
-                None => tool,
+            let mut tool = AiToolDefinition::new(def.name, def.description, def.parameters_schema);
+            if let Some(category) = def.category {
+                tool = tool.with_category(category);
             }
+            if let Some(effect) = def.effect {
+                tool = tool.with_effect(effect);
+            }
+            tool
         })
         .collect()
 }
