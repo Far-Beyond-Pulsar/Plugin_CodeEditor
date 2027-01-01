@@ -4,7 +4,7 @@
 //!
 //! A renamed file keeps its view, text, history and unsaved edits under the new
 //! path. A deleted one closes, unless it has unsaved edits: closing such a tab
-//! is refused elsewhere too.
+//! asks first elsewhere too.
 //!
 //! The paths change at once, so the next step of the same workspace edit finds
 //! the buffers. The language servers hear of it in a deferred call: a server

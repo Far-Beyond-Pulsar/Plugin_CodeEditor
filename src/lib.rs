@@ -89,7 +89,6 @@ impl EditorPluginEditor for ScriptEditorPlugin {
     }
 }
 
-impl EditorPluginStatusbar for ScriptEditorPlugin {}
 impl EditorPluginAi for ScriptEditorPlugin {
     fn ai_tools(&self) -> Vec<AiToolDefinition> {
         script_editor::ai::tools::ai_tools()
