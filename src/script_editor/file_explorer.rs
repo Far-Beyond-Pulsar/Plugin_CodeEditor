@@ -97,6 +97,8 @@ pub struct FileExplorer {
     rename_subscription: Option<Subscription>,
     /// Whether the pending rename name failed validation (red border hint)
     rename_invalid: bool,
+    /// Whether names starting with a dot are listed. `.git` never is.
+    show_hidden: bool,
     /// Files that have diffs (for diff mode highlighting)
     diff_files: HashSet<PathBuf>,
 }
@@ -106,6 +108,7 @@ fn scan_directory(
     dir: &Path,
     depth: usize,
     expanded: &HashMap<PathBuf, bool>,
+    show_hidden: bool,
     out: &mut Vec<FileEntry>,
 ) {
     if depth > 10 {
@@ -122,8 +125,9 @@ fn scan_directory(
         let path = dir.join(&entry.name);
         let name = entry.name;
 
-        // Skip hidden files and common ignore patterns
-        if name.starts_with('.') || name == "target" || name == "node_modules" {
+        // Skip hidden files (unless asked for) and common ignore patterns.
+        let hidden = name.starts_with('.') && (!show_hidden || name == ".git");
+        if hidden || name == "target" || name == "node_modules" {
             continue;
         }
 
@@ -153,7 +157,7 @@ fn scan_directory(
         out.push(dir_entry);
 
         if is_expanded {
-            scan_directory(&path, depth + 1, expanded, out);
+            scan_directory(&path, depth + 1, expanded, show_hidden, out);
         }
     }
 
@@ -209,6 +213,7 @@ impl FileExplorer {
             rename_input: None,
             rename_subscription: None,
             rename_invalid: false,
+            show_hidden: false,
             diff_files: HashSet::new(),
         }
     }
@@ -305,13 +310,14 @@ impl FileExplorer {
     /// Show the project at `path`, listed in an editor task.
     pub fn open_project(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
         let expanded = self.expanded_folders.clone();
+        let show_hidden = self.show_hidden;
         self.listing = Some(cx.in_task(
             TaskDescription::new("List project files", "code editor", TaskDuration::Short),
             move |ctx| {
                 ctx.set_phase("Listing");
                 vfs::is_dir(&path).then(|| {
                     let mut tree = Vec::new();
-                    scan_directory(&path, 0, &expanded, &mut tree);
+                    scan_directory(&path, 0, &expanded, show_hidden, &mut tree);
                     (path, tree)
                 })
             },
@@ -333,7 +339,13 @@ impl FileExplorer {
         self.visible_entries.clear();
 
         if let Some(root) = self.project_root.clone() {
-            scan_directory(&root, 0, &self.expanded_folders, &mut self.file_tree);
+            scan_directory(
+                &root,
+                0,
+                &self.expanded_folders,
+                self.show_hidden,
+                &mut self.file_tree,
+            );
             self.rebuild_visible_entries();
         }
 
@@ -1324,6 +1336,29 @@ impl Render for FileExplorer {
                                             })),
                                     )
                                     .child(
+                                        Button::new("show_hidden")
+                                            .icon(if self.show_hidden {
+                                                IconName::Eye
+                                            } else {
+                                                IconName::EyeOff
+                                            })
+                                            .tooltip(
+                                                if self.show_hidden {
+                                                    t!("CodeEditor.HideHiddenFiles")
+                                                } else {
+                                                    t!("CodeEditor.ShowHiddenFiles")
+                                                }
+                                                .to_string(),
+                                            )
+                                            .ghost()
+                                            .xsmall()
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.show_hidden = !this.show_hidden;
+                                                this.refresh_file_tree(cx);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("refresh")
                                             .icon(IconName::Asterisk)
                                             .tooltip(t!("CodeEditor.Refresh").to_string())
@@ -1487,7 +1522,7 @@ mod listing_tests {
 
         let expanded = HashMap::from([(dir.join("open"), true)]);
         let mut tree = Vec::new();
-        scan_directory(&dir, 0, &expanded, &mut tree);
+        scan_directory(&dir, 0, &expanded, false, &mut tree);
         let names: Vec<&str> = tree.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["open", "b.rs", "shut", "a.rs"]);
         let _ = std::fs::remove_dir_all(dir);

@@ -324,6 +324,8 @@ impl TextEditor {
         };
         let current = file.view.read(cx).text();
         let was_modified = file.is_modified;
+        // The session wrote it, so saving over it needs no question.
+        file.disk = Some(disk.clone());
         // With others in the live file, its shared text is newer than a save:
         // writing the disk into it could repeat or take back their typing.
         let others_typing = match (&shared, &file.shared) {
@@ -368,7 +370,7 @@ pub(super) fn leave(file: &mut OpenFile, cx: &mut App) {
 
 /// Change the view from `current` to `target` touching only what differs, so
 /// the caret, folds and scroll stay.
-fn set_text(view: &Entity<WgpuiEditorView>, current: &str, target: &str, cx: &mut App) {
+pub(super) fn set_text(view: &Entity<WgpuiEditorView>, current: &str, target: &str, cx: &mut App) {
     let edit = position_edit(current, target);
     view.update(cx, |view, cx| {
         view.apply_position_edits(vec![edit], cx);
