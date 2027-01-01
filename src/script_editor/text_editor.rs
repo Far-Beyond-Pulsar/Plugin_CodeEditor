@@ -26,7 +26,8 @@ use gpui::*;
 use mockaco_diff::DiffRowKind;
 use mockaco_gpui::native::{EditorEvent, WgpuiEditorView};
 use mockaco_gpui::{
-    DiffSplitSurface, EditorSurface, Language, SurfaceColor, SurfaceGeometry, SurfaceTheme,
+    DiffSplitSurface, EditorSurface, IndentStyle, Language, SurfaceColor, SurfaceGeometry,
+    SurfaceTheme,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -148,6 +149,32 @@ pub struct OpenFile {
     _view_observer: Subscription,
 }
 
+/// Reads the file at `path`. `Err` is the message and whether the file
+/// exists.
+fn read_file(path: &std::path::Path) -> Result<String, (String, bool)> {
+    vfs::read_to_string(path).map_err(|error| {
+        let there = vfs::exists(path).unwrap_or(true);
+        (error.to_string(), there)
+    })
+}
+
+/// What a tab shows for a read, and whether the file is there but unreadable.
+/// A missing file opens empty, to be created by saving.
+fn shown_content(path: &std::path::Path, read: Result<String, (String, bool)>) -> (String, bool) {
+    match read {
+        Ok(content) => (content, false),
+        Err((error, there)) => {
+            tracing::warn!("Could not read {:?}: {}", path, error);
+            if there {
+                let message = rust_i18n::t!("CodeEditor.UnreadableFile", error = error);
+                (message.to_string(), true)
+            } else {
+                (String::new(), false)
+            }
+        }
+    }
+}
+
 /// Names the notification of a failed save, one for each file.
 struct SaveFailed;
 
@@ -158,6 +185,9 @@ pub struct TextEditor {
     /// Columns a tab stop spans and one indent level inserts (the editor's
     /// `code_editor.tab_width` setting).
     tab_width: usize,
+    /// What a file without indented lines is indented with (the editor's
+    /// `code_editor.indent_with` setting). A file with some keeps its own.
+    indent_with: IndentStyle,
     /// Whether source views show the minimap (`code_editor.minimap`).
     show_minimap: bool,
     open_files: Vec<OpenFile>,
@@ -247,6 +277,10 @@ impl TextEditor {
             focus_handle: cx.focus_handle(),
             window: _window.window_handle(),
             tab_width: settings.integer("tab_width", 4).clamp(1, 16) as usize,
+            indent_with: match settings.text("indent_with", "spaces").as_str() {
+                "tabs" => IndentStyle::Tabs,
+                _ => IndentStyle::Spaces,
+            },
             show_minimap: settings.boolean("minimap", true),
             open_files: Vec::new(),
             current_file_index: None,
@@ -293,12 +327,13 @@ impl TextEditor {
         let show_minimap = self.show_minimap;
         let font = cx.try_global::<CodeFont>().cloned().unwrap_or_default();
         let theme = surface_theme(cx.theme(), ui_common::code_background::has_image(cx));
-        let surface = EditorSurface::with_language(
+        let mut surface = EditorSurface::with_language(
             content,
             mockaco_renderer::DisplayConfig::unwrapped().tab_width(self.tab_width),
             SurfaceGeometry::default(),
             Language::from_path(path),
         );
+        surface.set_indent_fallback(self.indent_with);
         let view = cx.new(|cx| {
             let mut view = WgpuiEditorView::new(surface, cx);
             view.set_font(font.family, font.size, font.line_height);
@@ -435,10 +470,7 @@ impl TextEditor {
             TaskDescription::new("Read file", "code editor", TaskDuration::Short),
             move |ctx| {
                 ctx.set_phase("Reading");
-                vfs::read_to_string(&read_path).map_err(|error| {
-                    let there = vfs::exists(&read_path).unwrap_or(true);
-                    (error.to_string(), there)
-                })
+                read_file(&read_path)
             },
             move |this: &mut Self, read, cx| this.finish_load(view, read, cx),
         ));
@@ -469,21 +501,9 @@ impl TextEditor {
         };
         let path = file.path.clone();
         task.detach();
-        let content = match read {
-            Ok(content) => {
-                file.loaded = true;
-                content
-            }
-            Err((error, there)) => {
-                tracing::warn!("Could not read {:?}: {}", path, error);
-                file.unreadable = there;
-                if there {
-                    rust_i18n::t!("CodeEditor.UnreadableFile", error = error).to_string()
-                } else {
-                    String::new()
-                }
-            }
-        };
+        file.loaded = read.is_ok();
+        let (content, unreadable) = shown_content(&path, read);
+        file.unreadable = unreadable;
         // Replaced, not edited: there is nothing to undo back to.
         file.view
             .update(cx, |view, cx| view.replace_text(content.clone(), cx));
@@ -511,15 +531,14 @@ impl TextEditor {
     /// Reads `path` and pushes it as a new tab; returns its content. The
     /// caller decides what happens around the open (focus, events).
     fn load_into_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) -> String {
-        let (content, loaded) = match vfs::read_to_string(&path) {
-            Ok(content) => (content, true),
-            Err(error) => {
-                tracing::warn!("Could not read {:?}: {}", path, error);
-                (String::new(), false)
-            }
-        };
+        let read = read_file(&path);
+        let loaded = read.is_ok();
+        let (content, unreadable) = shown_content(&path, read);
         let view = self.create_view(&path, content.clone(), cx);
         self.push_file(path.clone(), view, loaded, cx);
+        if let Some(file) = self.open_files.last_mut() {
+            file.unreadable = unreadable;
+        }
         self.lsp_open_pending(cx);
         self.lsp_check(self.open_files.len() - 1, cx);
         content

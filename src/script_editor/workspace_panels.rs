@@ -61,7 +61,7 @@ pub(crate) fn bind_editor_keys(cx: &mut App) {
     ]);
 }
 
-/// The longest file, in bytes, searched on every key.
+/// The longest file, in bytes, searched on every key and on the UI thread.
 const SHORT_FILE: usize = 200_000;
 
 /// The bar shown above the text, if any.
@@ -405,16 +405,28 @@ impl FilePanel {
     }
 
     /// Runs a search still waiting, so that what follows uses what was typed.
+    /// (The view does the same for one still running in the background.)
     fn search_pending(&mut self, cx: &mut Context<Self>) {
-        if self.find_wait.is_some() {
-            self.search(cx);
+        if self.find_wait.take().is_some() {
+            if let Some(query) = self.find_query(cx) {
+                self.view.update(cx, |view, cx| view.find_query(query, cx));
+                cx.notify();
+            }
         }
     }
 
+    /// Searches for what the bar says: off the UI thread in a long file.
     fn search(&mut self, cx: &mut Context<Self>) {
         self.find_wait = None;
         if let Some(query) = self.find_query(cx) {
-            self.view.update(cx, |view, cx| view.find_query(query, cx));
+            let long = self.view.read(cx).surface.document().text().len_bytes() > SHORT_FILE;
+            self.view.update(cx, |view, cx| {
+                if long {
+                    view.find_query_in_background(query, cx);
+                } else {
+                    view.find_query(query, cx);
+                }
+            });
             cx.notify();
         }
     }

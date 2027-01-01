@@ -153,3 +153,7 @@ CodeEditor.NotSavedUnreadable: "ファイルを読み込めなかったため、
 "Markdown Document": "Markdown ドキュメント"
 "Script Editor": "スクリプトエディター"
 "Professional code editor with LSP support for multiple programming languages": "複数のプログラミング言語に対応した LSP サポート付きの本格的なコードエディター"
+"Indent With": "インデント方式"
+"What Tab and Enter indent with in a file that has no indented lines yet": "インデントされた行がまだないファイルで Tab と Enter がインデントに使う文字"
+"Spaces": "スペース"
+"Tabs": "タブ"

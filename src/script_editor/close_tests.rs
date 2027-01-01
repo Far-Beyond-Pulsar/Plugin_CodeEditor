@@ -165,3 +165,25 @@ fn closing_the_editor_asks_and_save_writes_every_file(cx: &mut TestAppContext) {
     assert_eq!(on_disk(&b), "two text\n");
     close(editor, cx);
 }
+
+/// Both ways of opening mark a file that is there but cannot be read, so that
+/// saving the message shown in its place does not replace it.
+#[gpui::test]
+fn an_unreadable_file_is_never_saved_over(cx: &mut TestAppContext) {
+    let _guard = crate::script_editor::ai::tools::lock_tests();
+    let [opened, added] = files("unreadable", ["opened.rs", "added.rs"]);
+    // Not UTF-8, so reading it as text fails.
+    let bytes = [0xff, 0xfe, 0x00];
+    std::fs::write(&opened, bytes).unwrap();
+    std::fs::write(&added, bytes).unwrap();
+    let (editor, cx) = open(&[opened.clone()], cx);
+    let text_editor = editor.read_with(cx, |editor, _| editor.text_editor.clone());
+    text_editor.update(cx, |editor, cx| editor.open_new_tab(added.clone(), cx));
+    cx.run_until_parked();
+    for path in [&opened, &added] {
+        let saved = text_editor.update(cx, |editor, cx| editor.save_path(path, cx));
+        cx.run_until_parked();
+        assert!(!saved, "{path:?}");
+        assert_eq!(std::fs::read(path).unwrap(), bytes, "{path:?}");
+    }
+}

@@ -34,7 +34,7 @@ use mockaco_gpui::intel::{
     CompletionEntry, CompletionKind, DiagnosticInput, HoverContent, PositionEdit,
 };
 use mockaco_gpui::native::{EditorEvent, LspRequest, WgpuiEditorView};
-use mockaco_gpui::{PendingSync, TextChange};
+use mockaco_gpui::{IndentStyle, PendingSync, TextChange};
 use pulsar_language::{CommandContext, CommandResult};
 use pulsar_lsp::{
     path_key, path_to_uri, uri_to_path, DiagnosticsEvent, DiagnosticsStore, LanguageServer,
@@ -1008,7 +1008,10 @@ impl TextEditor {
         let version = view.read(cx).document_version();
         let params = json!({
             "textDocument": { "uri": uri },
-            "options": { "tabSize": 4, "insertSpaces": true },
+            "options": {
+                "tabSize": self.tab_width,
+                "insertSpaces": view.read(cx).surface.indent_style() == IndentStyle::Spaces,
+            },
         });
         let Ok(response) = server
             .read(cx)

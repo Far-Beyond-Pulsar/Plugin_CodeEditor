@@ -153,3 +153,7 @@ CodeEditor.NotSavedUnreadable: "it could not be read, so saving would replace it
 "Markdown Document": "Markdown Document"
 "Script Editor": "Script Editor"
 "Professional code editor with LSP support for multiple programming languages": "Professional code editor with LSP support for multiple programming languages"
+"Indent With": "Indent With"
+"What Tab and Enter indent with in a file that has no indented lines yet": "What Tab and Enter indent with in a file that has no indented lines yet"
+"Spaces": "Spaces"
+"Tabs": "Tabs"
