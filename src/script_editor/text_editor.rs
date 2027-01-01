@@ -30,7 +30,8 @@ use mockaco_gpui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use ui::ActiveTheme as _;
+use ui::notification::Notification;
+use ui::{ActiveTheme as _, ContextModal as _};
 use ui_common::appearance::CodeFont;
 use ui_common::in_task::InTask as _;
 
@@ -147,8 +148,13 @@ pub struct OpenFile {
     _view_observer: Subscription,
 }
 
+/// Names the notification of a failed save, one for each file.
+struct SaveFailed;
+
 pub struct TextEditor {
     focus_handle: FocusHandle,
+    /// The window the editor was made in, which shows why a save failed.
+    window: AnyWindowHandle,
     /// Columns a tab stop spans and one indent level inserts (the editor's
     /// `code_editor.tab_width` setting).
     tab_width: usize,
@@ -239,6 +245,7 @@ impl TextEditor {
         .detach();
         let mut editor = Self {
             focus_handle: cx.focus_handle(),
+            window: _window.window_handle(),
             tab_width: settings.integer("tab_width", 4).clamp(1, 16) as usize,
             show_minimap: settings.boolean("minimap", true),
             open_files: Vec::new(),
@@ -588,10 +595,15 @@ impl TextEditor {
         let Some(file) = self.open_files.get(index) else {
             return false;
         };
-        if file.loading.is_some() || file.unreadable {
+        if file.loading.is_some() {
             return false;
         }
         let path = file.path.clone();
+        if file.unreadable {
+            let reason = rust_i18n::t!("CodeEditor.NotSavedUnreadable").to_string();
+            self.report_save_failure(&path, &reason, cx);
+            return false;
+        }
         let content = file.view.read(cx).text();
         match vfs::save_file(&path, content.as_bytes()) {
             Ok(()) => {
@@ -606,9 +618,52 @@ impl TextEditor {
             }
             Err(error) => {
                 tracing::error!("Could not save {:?}: {}", path, error);
+                self.report_save_failure(&path, &error.to_string(), cx);
                 false
             }
         }
+    }
+
+    /// Tell the person that `path` was not saved, and why. The notification
+    /// stays until it is dismissed.
+    fn report_save_failure(&self, path: &std::path::Path, reason: &str, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let message = rust_i18n::t!("CodeEditor.SaveFailed", name = name, error = reason);
+        let message = message.to_string();
+        let key = SharedString::from(path.to_string_lossy().into_owned());
+        let own = self.window;
+        // Deferred: a save often runs inside an update of that window.
+        cx.defer(move |cx| {
+            // Its own window, or the one in use when that has closed.
+            for window in std::iter::once(own).chain(cx.active_window()) {
+                let shown = window.update(cx, |_, window, cx| {
+                    if window.root::<ui::Root>().flatten().is_none() {
+                        return false;
+                    }
+                    let note = Notification::error(message.clone())
+                        .id1::<SaveFailed>(key.clone())
+                        .autohide(false);
+                    window.push_notification(note, cx);
+                    true
+                });
+                if matches!(shown, Ok(true)) {
+                    return;
+                }
+            }
+            tracing::warn!("no window can show a failed save: {message}");
+        });
+    }
+
+    /// The open files with unsaved changes.
+    pub(crate) fn unsaved_paths(&self) -> Vec<PathBuf> {
+        self.open_files
+            .iter()
+            .filter(|file| file.is_modified)
+            .map(|file| file.path.clone())
+            .collect()
     }
 
     pub fn save_current_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {

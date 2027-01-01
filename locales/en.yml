@@ -143,6 +143,10 @@ CodeEditor.DocumentSynced: synced
 CodeEditor.DocumentNotSynced: not synced yet
 CodeEditor.ServerStatusLine: "%{name}: %{state}, document %{document}"
 CodeEditor.UnreadableFile: "Could not read this file: %{error}"
+CodeEditor.SaveChangesTitle: "Save changes?"
+CodeEditor.SaveChangesMessage: "%{names} has unsaved changes."
+CodeEditor.SaveFailed: "Could not save %{name}: %{error}"
+CodeEditor.NotSavedUnreadable: "it could not be read, so saving would replace it"
 "Python Script": "Python Script"
 "Lua Script": "Lua Script"
 "TOML Configuration": "TOML Configuration"

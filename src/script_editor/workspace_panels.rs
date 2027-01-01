@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use ui::{
     button::{Button, ButtonVariants as _},
     context_menu::ContextMenuExt as _,
-    dock::{Panel, PanelEvent},
+    dock::{CloseTab, Panel, PanelEvent},
     h_flex,
     input::{InputEvent, InputState, TextInput},
     v_flex, ActiveTheme, IconName, Selectable as _, Sizable as _,
@@ -1206,10 +1206,30 @@ impl Panel for FilePanel {
         self.file_name().into_any_element()
     }
 
-    // Closing a dirty tab would drop the edits with no way back, so the tab
-    // refuses until the file is saved.
-    fn closable(&self, cx: &App) -> bool {
-        !self.is_modified(cx)
+    fn confirm_close(&mut self, close: CloseTab, window: &mut Window, cx: &mut App) -> bool {
+        let text_editor = self.text_editor.clone();
+        let document = self.document();
+        // By its view: a rename while the question is open changes the path.
+        let save = move |cx: &mut App| {
+            text_editor
+                .update(cx, |editor, cx| {
+                    editor
+                        .path_of(document)
+                        .is_none_or(|path| editor.save_path(&path, cx))
+                })
+                .unwrap_or(true)
+        };
+        super::close_prompt::ask(self.file_name(), save, close, window, cx);
+        true
+    }
+
+    // The document goes with its tab at once, even while something still
+    // holds the panel.
+    fn on_removed(&mut self, _window: &mut Window, cx: &mut App) {
+        let document = self.document();
+        self.text_editor
+            .update(cx, |editor, cx| editor.close_view(document, cx))
+            .ok();
     }
 
     fn inner_padding(&self, _cx: &App) -> bool {

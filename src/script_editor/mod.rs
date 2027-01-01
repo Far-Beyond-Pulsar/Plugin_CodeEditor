@@ -1,4 +1,7 @@
 pub mod ai;
+mod close_prompt;
+#[cfg(test)]
+mod close_tests;
 mod file_explorer;
 #[cfg(test)]
 mod follow_tests;
@@ -17,7 +20,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use ui::{
     button::{Button, ButtonVariants as _},
-    dock::{DockArea, DockChannel, DockItem, Panel, PanelEvent, PanelStyle, PanelView, TabPanel},
+    dock::{
+        CloseTab, DockArea, DockChannel, DockItem, Panel, PanelEvent, PanelStyle, PanelView,
+        TabPanel,
+    },
     h_flex,
     resizable::{h_resizable, resizable_panel, ResizableState},
     v_flex, ActiveTheme, Disableable as _, Sizable as _, StyledExt,
@@ -393,13 +399,12 @@ impl ScriptEditor {
         else {
             return;
         };
-        if self.text_editor.read(cx).is_modified(&path) {
-            return;
+        // As the tab's close button does: unsaved changes are asked about.
+        let groups = self.dock_area.read(cx).tab_panels(cx);
+        if let Some(group) = Self::group_of(&groups, &panel, cx) {
+            let view: Arc<dyn PanelView> = Arc::new(panel);
+            group.update(cx, |group, cx| group.close_panels(vec![view], window, cx));
         }
-        self.remove_tab(panel, window, cx);
-        self.file_panels.remove(&path);
-        self.text_editor
-            .update(cx, |editor, cx| editor.close_path(&path, cx));
     }
 
     /// Enter diff mode with a list of files and their before/after content
@@ -623,6 +628,38 @@ impl Panel for ScriptEditor {
         self.text_editor.read(cx).current_file_path()
     }
 
+    // The documents close with the editor, so their unsaved changes are its.
+    fn tab_unsaved(&self, cx: &App) -> bool {
+        !self.text_editor.read(cx).unsaved_paths().is_empty()
+    }
+
+    fn confirm_close(&mut self, close: CloseTab, window: &mut Window, cx: &mut App) -> bool {
+        let names: Vec<String> = self
+            .text_editor
+            .read(cx)
+            .unsaved_paths()
+            .iter()
+            .map(|path| {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                name.to_string_lossy().into_owned()
+            })
+            .collect();
+        let text_editor = self.text_editor.downgrade();
+        let save = move |cx: &mut App| {
+            text_editor
+                .update(cx, |editor, cx| {
+                    // Every file is tried, so each failure is reported.
+                    editor
+                        .unsaved_paths()
+                        .iter()
+                        .fold(true, |saved, path| editor.save_path(path, cx) && saved)
+                })
+                .unwrap_or(true)
+        };
+        close_prompt::ask(names.join(", "), save, close, window, cx);
+        true
+    }
+
     fn title(&self, _window: &Window, _cx: &App) -> AnyElement {
         div()
             .child(t!("CodeEditor.ScriptEditor").to_string())
@@ -645,9 +682,14 @@ impl ScriptEditor {
         cx: &mut Context<Self>,
     ) -> Result<(), plugin_editor_api::PluginError> {
         // Delegate save to the text editor
-        self.text_editor.update(cx, |editor, cx| {
-            editor.save_current_file(window, cx);
+        let failed = self.text_editor.update(cx, |editor, cx| {
+            !editor.save_current_file(window, cx) && editor.current_is_modified()
         });
+        if failed {
+            return Err(plugin_editor_api::PluginError::Other {
+                message: "The file could not be saved".into(),
+            });
+        }
         Ok(())
     }
 
