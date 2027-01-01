@@ -460,6 +460,11 @@ impl FileExplorer {
     }
 
     /// Get the current project root
+    /// Whether names starting with a dot are listed.
+    pub(crate) fn shows_hidden(&self) -> bool {
+        self.show_hidden
+    }
+
     pub fn get_project_root(&self) -> Option<&PathBuf> {
         self.project_root.as_ref()
     }

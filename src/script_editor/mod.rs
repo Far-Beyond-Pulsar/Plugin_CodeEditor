@@ -6,11 +6,13 @@ mod close_tests;
 mod file_explorer;
 #[cfg(test)]
 mod follow_tests;
+mod project_search;
 mod remote_carets;
 pub mod text_editor;
 mod workspace_panels;
 
 pub use file_explorer::FileExplorer;
+use project_search::{FindInFiles, ProjectSearch, ProjectSearchEvent};
 pub use text_editor::{TextEditor, TextEditorEvent};
 pub use workspace_panels::*;
 
@@ -63,6 +65,8 @@ pub struct ScriptEditor {
     diff_before_editor: Entity<TextEditor>,
     /// Right side of diff mode (the changed text)
     diff_editor: Entity<TextEditor>,
+    /// Find in Files, shown in place of the explorer while open.
+    project_search: Option<(Entity<ProjectSearch>, Subscription)>,
     /// Resizable state for diff mode split
     diff_resizable_state: Entity<ResizableState>,
     horizontal_resizable_state: Entity<ResizableState>,
@@ -95,6 +99,7 @@ impl ScriptEditor {
         settings: plugin_editor_api::EditorSettingsSnapshot,
     ) -> Self {
         workspace_panels::bind_editor_keys(cx);
+        project_search::bind_keys(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-s", SaveCurrentFile, Some("ScriptEditor")),
             KeyBinding::new("ctrl-w", CloseCurrentFile, Some("ScriptEditor")),
@@ -164,6 +169,7 @@ impl ScriptEditor {
             text_editor,
             dock_area,
             file_panels: HashMap::new(),
+            project_search: None,
             diff_before_editor,
             diff_editor,
             diff_resizable_state,
@@ -407,6 +413,38 @@ impl ScriptEditor {
             let view: Arc<dyn PanelView> = Arc::new(panel);
             group.update(cx, |group, cx| group.close_panels(vec![view], window, cx));
         }
+    }
+
+    /// Shows Find in Files, or puts the cursor back in it.
+    fn find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == ScriptEditorMode::Diff {
+            return;
+        }
+        if self.project_search.is_none() {
+            let explorer = self.file_explorer.clone();
+            let documents = self.text_editor.clone();
+            let search = cx.new(|cx| ProjectSearch::new(explorer, documents, window, cx));
+            let subscription = cx.subscribe_in(
+                &search,
+                window,
+                |this: &mut Self, _, event: &ProjectSearchEvent, window, cx| match event {
+                    ProjectSearchEvent::Open { path, line, column } => {
+                        this.open_file(path.clone(), window, cx);
+                        this.go_to_line(*line, *column, window, cx);
+                    }
+                    ProjectSearchEvent::Close => {
+                        this.project_search = None;
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }
+                },
+            );
+            self.project_search = Some((search, subscription));
+        }
+        if let Some((search, _)) = &self.project_search {
+            search.update(cx, |search, cx| search.focus(window, cx));
+        }
+        cx.notify();
     }
 
     /// Enter diff mode with a list of files and their before/after content
@@ -855,6 +893,7 @@ impl ScriptEditor {
                         EditorFindPrevious,
                         open,
                     )
+                    .action_if(t!("CodeEditor.FindInFiles").to_string(), FindInFiles, open)
                     .separator()
                     .action_if(
                         t!("CodeEditor.FormatDocument").to_string(),
@@ -1179,6 +1218,7 @@ impl Render for ScriptEditor {
             .key_context("ScriptEditor")
             .on_action(cx.listener(Self::save_current_file))
             .on_action(cx.listener(Self::close_current_file))
+            .on_action(cx.listener(Self::find_in_files))
             .child(
                 h_resizable("script-editor-horizontal")
                     .state(self.horizontal_resizable_state.clone())
@@ -1192,7 +1232,10 @@ impl Render for ScriptEditor {
                                     .bg(cx.theme().sidebar)
                                     .border_r_1()
                                     .border_color(cx.theme().border)
-                                    .child(self.file_explorer.clone()),
+                                    .child(match &self.project_search {
+                                        Some((search, _)) => search.clone().into_any_element(),
+                                        None => self.file_explorer.clone().into_any_element(),
+                                    }),
                             ),
                     )
                     .child(resizable_panel().child(div().size_full().child(editor_panel))),

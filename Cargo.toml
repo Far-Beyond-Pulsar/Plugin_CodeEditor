@@ -63,6 +63,10 @@ serde_json = { workspace = true }
 # Async operations
 futures = { workspace = true }
 
+# Find in Files: ripgrep's file walker and matching engine.
+ignore = { workspace = true }
+regex = { workspace = true }
+
 # Chat-panel tools
 tool_registry = { workspace = true }
 
