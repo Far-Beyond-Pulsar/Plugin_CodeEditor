@@ -466,13 +466,17 @@ impl TextEditor {
         let file = &mut self.open_files[index];
         let read_path = file.path.clone();
         let view = file.view.entity_id();
-        file.loading = Some(cx.in_task(
+        file.loading = Some(cx.try_in_task(
             TaskDescription::new("Read file", "code editor", TaskDuration::Short),
             move |ctx| {
                 ctx.set_phase("Reading");
                 read_file(&read_path)
             },
-            move |this: &mut Self, read, cx| this.finish_load(view, read, cx),
+            move |this: &mut Self, read, cx| {
+                // A file that was not read is not one to write over.
+                let read = read.unwrap_or_else(|failed| Err((failed.to_string(), true)));
+                this.finish_load(view, read, cx)
+            },
         ));
     }
 
