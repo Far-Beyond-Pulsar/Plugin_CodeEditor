@@ -40,6 +40,7 @@ use std::path::PathBuf;
 use ui::notification::Notification;
 use ui::{ActiveTheme as _, ContextModal as _};
 use ui_common::appearance::{CodeFont, CodeRuler};
+use ui_common::code_language::SYNTAX_MAP;
 use ui_common::in_task::InTask as _;
 
 actions!(
@@ -1307,52 +1308,6 @@ fn surface_color_from_hsla(color: Hsla) -> SurfaceColor {
 fn with_alpha(color: SurfaceColor, alpha: u8) -> SurfaceColor {
     SurfaceColor { alpha, ..color }
 }
-
-/// Mockaco token kinds mapped to the UI theme's syntax names, first match
-/// wins. Kinds the theme does not style keep Mockaco's built-in color.
-const SYNTAX_MAP: &[(&str, &[&str])] = &[
-    ("keyword", &["keyword"]),
-    ("keyword.operator", &["keyword", "operator"]),
-    ("function", &["function"]),
-    ("function.method", &["function"]),
-    ("function.macro", &["function", "preproc"]),
-    ("type", &["type", "enum"]),
-    ("type.builtin", &["type"]),
-    ("constructor", &["constructor", "type"]),
-    ("string", &["string"]),
-    ("character", &["string"]),
-    ("escape", &["string.escape", "string"]),
-    ("comment", &["comment"]),
-    ("comment.documentation", &["comment.doc", "comment"]),
-    ("constant", &["constant", "boolean"]),
-    ("constant.builtin", &["constant", "boolean"]),
-    ("number", &["number"]),
-    ("attribute", &["attribute"]),
-    ("property", &["property"]),
-    ("variable", &["variable"]),
-    ("variable.parameter", &["variable"]),
-    ("variable.builtin", &["variable.special", "variable"]),
-    ("operator", &["operator"]),
-    (
-        "punctuation.bracket",
-        &["punctuation.bracket", "punctuation"],
-    ),
-    (
-        "punctuation.delimiter",
-        &["punctuation.delimiter", "punctuation"],
-    ),
-    (
-        "punctuation.list_marker",
-        &["punctuation.list_marker", "punctuation"],
-    ),
-    ("label", &["label"]),
-    ("tag", &["tag"]),
-    ("title", &["title"]),
-    ("link_text", &["link_text"]),
-    ("link_uri", &["link_uri"]),
-    ("emphasis", &["emphasis"]),
-    ("emphasis.strong", &["emphasis.strong"]),
-];
 
 fn syntax_theme(theme: &ui::Theme) -> mockaco_language::Theme {
     let mut syntax = SurfaceTheme::default().syntax;
