@@ -325,19 +325,8 @@ impl TextEditor {
         let current = file.view.read(cx).text();
         let was_modified = file.is_modified;
         // The session wrote it, so saving over it needs no question.
-        file.disk = Some(disk.clone());
-        // With others in the live file, its shared text is newer than a save:
-        // writing the disk into it could repeat or take back their typing.
-        let others_typing = match (&shared, &file.shared) {
-            (Some(shared), Some(state)) => {
-                state.buffer.as_ref().is_some_and(|b| b.is_live(shared))
-                    && !shared.peers_in(&state.doc).is_empty()
-            }
-            _ => false,
-        };
-        if let Some(state) = file.shared.as_mut() {
-            state.saved = Some(disk.clone());
-        }
+        file.agrees(disk.clone());
+        let others_typing = others_typing(file, shared.as_ref());
         if disk == current {
             file.is_modified = false;
         } else if others_typing || was_modified || file.view.read(cx).is_reviewing() {
@@ -350,6 +339,18 @@ impl TextEditor {
         if was_modified != file.is_modified {
             cx.notify();
         }
+    }
+}
+
+/// Whether others are in the file's live text. That is newer than a save, so
+/// writing the disk into it could repeat or take back their typing.
+pub(super) fn others_typing(file: &OpenFile, shared: Option<&Shared>) -> bool {
+    match (shared, &file.shared) {
+        (Some(shared), Some(state)) => {
+            state.buffer.as_ref().is_some_and(|b| b.is_live(shared))
+                && !shared.peers_in(&state.doc).is_empty()
+        }
+        _ => false,
     }
 }
 

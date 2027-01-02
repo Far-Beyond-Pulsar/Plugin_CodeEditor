@@ -11,12 +11,16 @@
 //! editor real tabs, splits and drag-and-drop.
 
 mod buffer_tools;
+mod disk;
+#[cfg(test)]
+mod disk_tests;
 mod file_style;
 mod lsp;
 pub(super) mod moves;
 #[cfg(test)]
 mod moves_tests;
 mod quick_fixes;
+mod save_tool;
 mod shared;
 #[cfg(test)]
 mod shared_tests;
@@ -26,6 +30,7 @@ mod style_tests;
 use super::ai::tools::{self as ai_tools, BufferRequest};
 use editor_task_queue::{TaskDescription, TaskDuration};
 use engine_fs::virtual_fs as vfs;
+use engine_fs::watchers::{FileWatch, WatchFile};
 use file_style::{FileStyle, Preferences};
 use gpui::*;
 use mockaco_diff::DiffRowKind;
@@ -166,6 +171,16 @@ pub struct OpenFile {
     unreadable: bool,
     /// Disk content being brought into the view, which leaves it unmodified.
     reloading: Option<String>,
+    /// How the file stands to `disk`, as far as the watch has told.
+    on_disk: disk::OnDisk,
+    /// Reports changes of the file; `None` where there is nothing to watch with.
+    watch: Option<FileWatch>,
+    /// The subscribing of `watch`, under way.
+    watching: Option<Task<()>>,
+    /// The read after a change, under way.
+    rereading: Option<Task<()>>,
+    /// What a tool's save is writing, until it has ended.
+    saving: Option<String>,
     _subscription: Subscription,
     _view_observer: Subscription,
 }
@@ -202,6 +217,31 @@ enum SaveError {
     /// it holds now.
     Changed(String),
     Failed(String),
+}
+
+/// Writes `content` to `path` if it still holds `known`, what was read or
+/// written here, or already holds `content`. A file that is not there is
+/// written, unless `keep_removed` says that one the tab had read is not to come
+/// back.
+fn write_checked(
+    path: &std::path::Path,
+    content: &str,
+    known: Option<&str>,
+    keep_removed: bool,
+) -> Result<(), SaveError> {
+    match vfs::read_to_string(path) {
+        Ok(found) if found != content && known != Some(found.as_str()) => {
+            return Err(SaveError::Changed(found));
+        }
+        Ok(_) => {}
+        Err(_) if !vfs::exists(path).unwrap_or(true) => {
+            if keep_removed && known.is_some() {
+                return Err(SaveError::Changed(String::new()));
+            }
+        }
+        Err(error) => return Err(SaveError::Failed(error.to_string())),
+    }
+    vfs::save_file(path, content.as_bytes()).map_err(|error| SaveError::Failed(error.to_string()))
 }
 
 /// How long a save waits for the language server to format the file.
@@ -257,6 +297,10 @@ pub struct TextEditor {
     /// The project root, when it is not the engine's (tests).
     root_override: Option<String>,
     _disk_events: Option<Task<()>>,
+    /// The host's file watching, when it gave it.
+    watch: Option<WatchFile>,
+    /// Where a watch tells which file changed.
+    file_changes: futures::channel::mpsc::UnboundedSender<EntityId>,
 }
 
 impl TextEditor {
@@ -295,6 +339,7 @@ impl TextEditor {
         claim_open_slot: bool,
     ) -> Self {
         let (ai_requests, receiver) = futures::channel::mpsc::unbounded();
+        let (file_changes, changes) = futures::channel::mpsc::unbounded();
         let background = ui_common::code_background::entity(cx);
         cx.observe(&background, |this: &mut Self, _, cx| {
             this.apply_theme(cx);
@@ -348,8 +393,15 @@ impl TextEditor {
             moves: Default::default(),
             root_override: None,
             _disk_events: None,
+            watch: settings.services().watch_file,
+            file_changes,
         };
+        // The id also names this editor to the chat tools.
+        if claim_open_slot {
+            editor.ai_open_handler_id = ai_tools::next_open_handler_id();
+        }
         editor.serve_ai_requests(receiver, cx);
+        editor.follow_disk(changes, cx);
         if claim_open_slot {
             editor.watch_session(cx);
         }
@@ -357,8 +409,8 @@ impl TextEditor {
             // This editor answers the chat tools' "open this file" requests until
             // it is released; a newer working editor takes the slot over when one
             // appears. Diff views never claim it (see [`Self::new_diff_view`]).
-            editor.ai_open_handler_id = ai_tools::next_open_handler_id();
             ai_tools::register_open_handler(editor.ai_open_handler_id, editor.ai_requests.clone());
+            ai_tools::register_editor(editor.ai_open_handler_id, editor.ai_requests.clone());
         }
         // Workspace edits reach this editor's buffers.
         lsp::register_editor(cx.entity().downgrade(), cx);
@@ -450,6 +502,11 @@ impl TextEditor {
             unreadable: false,
             reloading: None,
             disk: None,
+            on_disk: Default::default(),
+            watch: None,
+            watching: None,
+            rereading: None,
+            saving: None,
             _subscription: subscription,
             _view_observer: view_observer,
         });
@@ -532,6 +589,7 @@ impl TextEditor {
         let view = self.create_view(&path, String::new(), cx);
         self.push_file(path, view, false, cx);
         self.start_loading(self.open_files.len() - 1, cx);
+        self.watch_disk(self.open_files.len() - 1, cx);
         self.focus_current(window, cx);
         cx.notify();
     }
@@ -585,6 +643,8 @@ impl TextEditor {
         let (content, unreadable) = shown_content(&path, read);
         file.unreadable = unreadable;
         file.disk = file.loaded.then(|| content.clone());
+        file.on_disk = disk::OnDisk::of_load(file.loaded, unreadable);
+        file.rereading = None;
         // Replaced, not edited: there is nothing to undo back to.
         file.view
             .update(cx, |view, cx| view.replace_text(content.clone(), cx));
@@ -620,7 +680,9 @@ impl TextEditor {
         if let Some(file) = self.open_files.last_mut() {
             file.unreadable = unreadable;
             file.disk = loaded.then(|| content.clone());
+            file.on_disk = disk::OnDisk::of_load(loaded, unreadable);
         }
+        self.watch_disk(self.open_files.len() - 1, cx);
         self.lsp_open_pending(cx);
         self.lsp_check(self.open_files.len() - 1, cx);
         content
@@ -744,6 +806,12 @@ impl TextEditor {
             let reason = rust_i18n::t!("CodeEditor.NotSavedUnreadable").to_string();
             return Err(SaveError::Failed(reason));
         }
+        // A tool's save is queued or running: writing now could be overtaken by
+        // it, and waiting for it could freeze the editor behind a large copy.
+        if file.saving.is_some() {
+            let reason = rust_i18n::t!("CodeEditor.NotSavedBusy").to_string();
+            return Err(SaveError::Failed(reason));
+        }
         let path = file.path.clone();
         let view = file.view.clone();
         let content = view.read(cx).text();
@@ -773,20 +841,26 @@ impl TextEditor {
         };
         vfs::save_file(&path, content.as_bytes())
             .map_err(|error| SaveError::Failed(error.to_string()))?;
-        let file = &mut self.open_files[index];
-        file.is_modified = false;
-        file.disk = Some(content.clone());
         if changed {
             // The edits' change event comes later, and must find them saved.
-            file.reloading = Some(content.clone());
+            self.open_files[index].reloading = Some(content.clone());
         }
-        if let Some(state) = file.shared.as_mut() {
-            state.saved = Some(content.clone());
-        }
+        self.wrote(index, content, cx);
+        Ok(())
+    }
+
+    /// File `index` was written with `content`.
+    fn wrote(&mut self, index: usize, content: String, cx: &mut Context<Self>) {
+        let file = &mut self.open_files[index];
+        let path = file.path.clone();
+        file.agrees(content.clone());
+        // Also a file that was not there when the tab opened.
+        file.loaded = true;
+        // Typing may have gone on while a tool's save was under way.
+        file.is_modified = file.view.read(cx).text() != content;
         self.lsp_saved(index, &content, cx);
         cx.emit(TextEditorEvent::FileSaved { path, content });
         cx.notify();
-        Ok(())
     }
 
     /// The file of `view` holds `found`, which someone else wrote: ask
@@ -832,10 +906,7 @@ impl TextEditor {
         match vfs::read_to_string(&path) {
             Ok(disk) => {
                 let current = file.view.read(cx).text();
-                file.disk = Some(disk.clone());
-                if let Some(state) = file.shared.as_mut() {
-                    state.saved = Some(disk.clone());
-                }
+                file.agrees(disk.clone());
                 if current == disk {
                     file.is_modified = false;
                 } else {
