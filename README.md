@@ -1,5 +1,6 @@
-# Plugin_CodeEditor
-Adds an integrated script editor to Pulsar Engine!
+# Code Editor
+
+Edit scripts and text files inside Pulsar: Rust, TypeScript, Python, Lua, TOML and Markdown, with a file list and tabs.
 
 <img width="3437" height="1439" alt="image" src="https://github.com/user-attachments/assets/1dad12df-6962-4bb2-83f1-2130829d793d" />
 <img width="2155" height="1109" alt="image" src="https://github.com/user-attachments/assets/120873f3-5d10-4610-8557-de9b85a680ea" />
@@ -7,7 +8,24 @@ Adds an integrated script editor to Pulsar Engine!
 <img width="2515" height="1362" alt="image" src="https://github.com/user-attachments/assets/c374fe71-500e-40c8-b1d9-6e33f4173ead" />
 <img width="2515" height="1362" alt="image" src="https://github.com/user-attachments/assets/d1e00d25-0d10-4aae-b39a-2468d7d1acb4" />
 
-## Development
+## Getting started
+
+In **Files**, double-click a script or text file.
+
+## What you need
+
+Pulsar. The plugin comes with the engine and is on by default, so there is nothing to install. A project can turn it off in its `Pulsar.toml`:
+
+```toml
+[plugins]
+"pulsar.code_editor" = false
+```
+
+- For completion and error marks in a language, the plugin of that language and its language server. For Rust that is the Rust plugin, and for TypeScript the TypeScript plugin.
+
+## For developers
+
+### Development
 The standalone test harness lets you iterate on the editor without installing it into Pulsar Engine.
 
 ```sh

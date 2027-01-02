@@ -93,7 +93,8 @@ CodeEditor.AskingServer: Asking the language server…
 CodeEditor.NothingFound: Nothing found
 CodeEditor.LoadingEllipsis: Loading…
 CodeEditor.EditWithAi: Edit with AI…  Ctrl+I
-CodeEditor.FixWithAi: Fix with AI  Ctrl+.
+CodeEditor.QuickFix: Quick Fix…  Ctrl+.
+CodeEditor.FixWithAi: Fix with AI
 CodeEditor.AskAi: Ask AI…
 CodeEditor.ExplainWithAi: Explain with AI
 CodeEditor.DocumentWithAi: Document with AI

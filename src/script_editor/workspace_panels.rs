@@ -8,10 +8,10 @@ use super::text_editor::{
     EditorFind, EditorFindNext, EditorFindPrevious, EditorFormatDocument, EditorFormatSelection,
     EditorGenerateStressFile, EditorGoToDefinition, EditorGoToLine, EditorGoToReferences,
     EditorGoToSymbol, EditorGoToWorkspaceSymbol, EditorMoveLineDown, EditorMoveLineUp, EditorPaste,
-    EditorRedo, EditorRenameSymbol, EditorReplace, EditorSave, EditorSelectAll,
+    EditorQuickFix, EditorRedo, EditorRenameSymbol, EditorReplace, EditorSave, EditorSelectAll,
     EditorServerCommand, EditorToggleFindCase, EditorToggleFindRegex, EditorToggleFindWholeWord,
     EditorToggleLineComment, EditorToggleWordWrap, EditorUndo, EditorUnfoldAll, LocationItem,
-    TextEditor,
+    QuickFix, TextEditor,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -26,6 +26,7 @@ use ui::{
     dock::{CloseTab, Panel, PanelEvent},
     h_flex,
     input::{InputEvent, InputState, TextInput},
+    popup_menu::{PopupMenu, PopupMenuItem},
     v_flex, ActiveTheme, IconName, Selectable as _, Sizable as _,
 };
 
@@ -132,6 +133,10 @@ pub struct FilePanel {
     find_wait: Option<Task<()>>,
     /// The inline AI prompt open in this document, if any.
     assist: Option<(Entity<InlineAssist>, Subscription)>,
+    /// The question for quick fixes still waiting for the server.
+    fix_wait: Option<Task<()>>,
+    /// The quick fix menu, and where it opens.
+    fixes: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -188,7 +193,7 @@ impl FilePanel {
                 .ok();
         }));
 
-        // Ctrl+I and Ctrl+. in the text open the AI prompt.
+        // Ctrl+I in the text opens the AI prompt, Ctrl+. the quick fixes.
         subscriptions.push(cx.subscribe_in(
             &view,
             window,
@@ -196,7 +201,7 @@ impl FilePanel {
                 EditorEvent::InlineAssistRequested => {
                     this.open_assist(AssistKind::Edit, window, cx)
                 }
-                EditorEvent::QuickFixRequested => this.open_assist(AssistKind::Fix, window, cx),
+                EditorEvent::QuickFixRequested => this.ask_for_fixes(window, cx),
                 _ => {}
             },
         ));
@@ -208,6 +213,8 @@ impl FilePanel {
             bar: None,
             find_wait: None,
             assist: None,
+            fix_wait: None,
+            fixes: None,
             _subscriptions: subscriptions,
         }
     }
@@ -235,6 +242,63 @@ impl FilePanel {
                 },
             );
         }
+    }
+
+    // ---- quick fixes ---------------------------------------------------------
+
+    /// Lists the language server's fixes at the caret; without any, opens the
+    /// AI prompt.
+    fn ask_for_fixes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.text_editor.upgrade() else {
+            return;
+        };
+        let path = self.path.clone();
+        let fixes = editor.update(cx, |editor, cx| editor.quick_fixes(&path, cx));
+        self.fix_wait = Some(cx.spawn_in(window, async move |this, cx| {
+            let fixes = fixes.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.view.focus_handle(cx).is_focused(window) {
+                    return;
+                }
+                if fixes.is_empty() {
+                    this.open_assist(AssistKind::Fix, window, cx);
+                } else {
+                    this.show_fixes(fixes, window, cx);
+                }
+            });
+        }));
+    }
+
+    fn show_fixes(&mut self, fixes: Vec<QuickFix>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.view.read(cx);
+        let Some((left, _, bottom)) = view.byte_window_rect(view.selection_range().end) else {
+            return;
+        };
+        let text = self.view.focus_handle(cx);
+        let menu = PopupMenu::build(window, cx, |mut menu, _, _| {
+            menu = menu.action_context(text);
+            for fix in fixes {
+                let editor = self.text_editor.clone();
+                let item = PopupMenuItem::new(fix.title.clone()).on_click(move |_, _, cx| {
+                    let fix = fix.clone();
+                    editor
+                        .update(cx, |editor, cx| editor.apply_quick_fix(fix, cx))
+                        .ok();
+                });
+                menu = menu.item(item);
+            }
+            menu.separator().menu(
+                t!("CodeEditor.FixWithAi").to_string(),
+                Box::new(EditorAiFix),
+            )
+        });
+        let closed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.fixes = None;
+            cx.notify();
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        self.fixes = Some((menu, point(px(left), px(bottom)), closed));
+        cx.notify();
     }
 
     // ---- AI ------------------------------------------------------------------
@@ -1059,6 +1123,9 @@ impl Render for FilePanel {
                 this.view
                     .update(cx, |view, cx| view.add_next_occurrence(cx));
             }))
+            .on_action(
+                cx.listener(|this, _: &EditorQuickFix, window, cx| this.ask_for_fixes(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &EditorAiEdit, window, cx| {
                 this.open_assist(AssistKind::Edit, window, cx)
             }))
@@ -1161,6 +1228,14 @@ impl Render for FilePanel {
                         ))
                     }),
             )
+            .children(self.fixes.as_ref().map(|(menu, at, _)| {
+                deferred(
+                    anchored()
+                        .snap_to_window_with_margin(px(8.0))
+                        .position(*at)
+                        .child(menu.clone()),
+                )
+            }))
             .context_menu(move |menu, _window, _cx| {
                 menu.menu(t!("CodeEditor.Undo").to_string(), Box::new(EditorUndo))
                     .menu(t!("CodeEditor.Redo").to_string(), Box::new(EditorRedo))
@@ -1169,6 +1244,10 @@ impl Render for FilePanel {
                     .menu(t!("CodeEditor.Copy").to_string(), Box::new(EditorCopy))
                     .menu(t!("CodeEditor.Paste").to_string(), Box::new(EditorPaste))
                     .separator()
+                    .menu(
+                        t!("CodeEditor.QuickFix").to_string(),
+                        Box::new(EditorQuickFix),
+                    )
                     .menu(
                         t!("CodeEditor.EditWithAi").to_string(),
                         Box::new(EditorAiEdit),
