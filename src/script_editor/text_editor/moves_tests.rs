@@ -38,6 +38,7 @@ static SPEC: pulsar_language::LanguageServerSpec = pulsar_language::LanguageServ
     commands: &[],
     prepare_workspace: None,
     installer: None,
+    releases: None,
 };
 
 // Registered as an engine language, which is always enabled.
