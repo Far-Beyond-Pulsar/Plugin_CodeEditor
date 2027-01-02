@@ -42,6 +42,8 @@ mockaco-core = { workspace = true }
 mockaco-diff = { workspace = true }
 # The display configuration of a source view (its tab width).
 mockaco-renderer = { workspace = true }
+# Reads the project's `.editorconfig`.
+ec4rs = { workspace = true }
 
 # Engine dependencies
 engine_state  = { workspace = true }

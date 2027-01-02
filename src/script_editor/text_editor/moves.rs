@@ -177,6 +177,8 @@ impl TextEditor {
             view.set_language_intelligence(false, cx);
             view.set_diagnostics(Vec::new(), cx);
         });
+        // The new name may fall under other `.editorconfig` sections.
+        self.apply_style(&path, &view, cx);
         if self.focused.as_ref() == Some(&old) {
             self.focused = Some(path.clone());
         }
