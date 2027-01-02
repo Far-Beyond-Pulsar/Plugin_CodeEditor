@@ -50,7 +50,6 @@ pulsar_lsp         = { workspace = true }
 pulsar_language    = { workspace = true }
 
 # Utilities
-uuid = { workspace = true, features = ["serde"] }
 tracing = { workspace = true }
 log = { workspace = true }
 anyhow = { workspace = true }
