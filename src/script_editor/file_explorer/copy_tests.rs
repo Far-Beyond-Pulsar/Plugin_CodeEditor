@@ -1,5 +1,7 @@
 //! Copy + Paste and New File leave the files that are there alone.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 // `gpui::*` brings a `test` attribute that would shadow the built-in one.
 use core::prelude::v1::test;
@@ -11,7 +13,7 @@ fn explorer<'a>(
     files: &[&str],
     cx: &'a mut TestAppContext,
 ) -> (Entity<FileExplorer>, PathBuf, &'a mut VisualTestContext) {
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = std::env::temp_dir().join(format!("pulsar_copies_{}_{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();

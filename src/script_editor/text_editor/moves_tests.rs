@@ -3,6 +3,8 @@
 //! (`workspace/applyEdit`) where the server matters: they are applied while it
 //! is being updated.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 use mockaco_core::TextPosition;
 use mockaco_gpui::intel::PositionEdit;
@@ -101,7 +103,7 @@ impl<'a> World<'a> {
     /// A project of `files` (name and text) and an editor with none of them
     /// open, attached to the running server.
     fn new(cx: &'a mut TestAppContext, name: &str, files: &[(&str, &str)]) -> Self {
-        cx.update(|cx| ui::init(cx));
+        cx.update(ui::init);
         let root = std::env::temp_dir().join(format!("pulsar_moves_{}_{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (file, text) in files {

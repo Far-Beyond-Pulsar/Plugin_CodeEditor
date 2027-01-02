@@ -1,6 +1,8 @@
 //! Real editor views in a session with a headless participant (who relays, as
 //! an authority does), the two nodes wired to each other in process.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 use mockaco_core::TextPosition;
 use mockaco_gpui::intel::PositionEdit;
@@ -44,7 +46,7 @@ struct World<'a> {
 impl<'a> World<'a> {
     /// An editor with `src/a.rs` open; no session yet.
     fn new(cx: &'a mut TestAppContext, name: &str, content: &str) -> Self {
-        cx.update(|cx| ui::init(cx));
+        cx.update(ui::init);
         let root =
             std::env::temp_dir().join(format!("pulsar_shared_{}_{name}", std::process::id()));
         std::fs::create_dir_all(root.join("src")).unwrap();

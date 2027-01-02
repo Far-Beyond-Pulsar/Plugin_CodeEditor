@@ -1,6 +1,8 @@
 //! The editor's open tabs when the explorer renames, moves or deletes their
 //! files.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 use crate::script_editor::ai::tools::lock_tests;
 use crate::script_editor::follow_tests::{close, open_tabs, tab, type_into};
@@ -66,7 +68,7 @@ fn read(path: &Path) -> String {
 #[gpui::test]
 fn a_tab_follows_its_file_and_saves_under_the_new_name(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = project("rename", &["a.txt"]);
     let (a, b) = (root.join("a.txt"), root.join("b.txt"));
     let (editor, cx) = open_tabs(&[a.clone()], cx);
@@ -103,7 +105,7 @@ impl ui_common::file_tabs::FileTabs for OtherTabs {
 #[gpui::test]
 fn the_other_editors_are_asked_before_and_told_after(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let told = std::rc::Rc::default();
     let root = project("others", &["a.txt", "kept.txt", "x/c.txt"]);
     let (a, b, kept, x) = (
@@ -129,7 +131,7 @@ fn the_other_editors_are_asked_before_and_told_after(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tabs_follow_a_renamed_folder(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = project("folder", &["x/a.txt"]);
     let a = root.join("x").join("a.txt");
     let (editor, cx) = open_tabs(&[a.clone()], cx);
@@ -144,7 +146,7 @@ fn tabs_follow_a_renamed_folder(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_tab_follows_a_cut_and_paste(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = project("cut", &["a.txt", "x/b.txt"]);
     let (a, x) = (root.join("a.txt"), root.join("x"));
     let (editor, cx) = open_tabs(&[a.clone()], cx);
@@ -159,7 +161,7 @@ fn a_tab_follows_a_cut_and_paste(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_delete_closes_a_clean_tab_and_keeps_unsaved_edits(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = project("delete", &["a.txt", "b.txt"]);
     let (a, b) = (root.join("a.txt"), root.join("b.txt"));
     let (editor, cx) = open_tabs(&[a.clone(), b.clone()], cx);
@@ -179,7 +181,7 @@ fn a_delete_closes_a_clean_tab_and_keeps_unsaved_edits(cx: &mut TestAppContext) 
 #[gpui::test]
 fn new_and_pasted_files_take_no_name_of_an_open_tab(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let files = ["new_file.rs", "x/new_file.txt", "x/a.txt", "x/y/b.txt"];
     let root = project("held", &files);
     for file in ["a.txt", "y/b.txt"] {
@@ -245,7 +247,7 @@ fn assert_rename_refused(
 #[gpui::test]
 fn a_file_that_is_there_is_not_replaced(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = project("taken", &["a.txt", "b.txt", "x/b.txt"]);
     let (a, b, x) = (root.join("a.txt"), root.join("b.txt"), root.join("x"));
     let (editor, cx) = open_tabs(&[a.clone(), b.clone()], cx);
@@ -267,7 +269,7 @@ fn a_file_that_is_there_is_not_replaced(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_tab_with_unsaved_edits_keeps_its_name_without_a_file(cx: &mut TestAppContext) {
     let _guard = lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = project("unsaved", &["a.txt", "b.txt"]);
     let (a, b) = (root.join("a.txt"), root.join("b.txt"));
     let (editor, cx) = open_tabs(&[a.clone(), b.clone()], cx);

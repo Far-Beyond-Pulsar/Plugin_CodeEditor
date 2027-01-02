@@ -1,5 +1,7 @@
 //! Dock panels for the Script Editor.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::ai::{AssistKind, InlineAssist, InlineAssistEvent};
 use super::text_editor::{
     EditorAddCursorAbove, EditorAddCursorBelow, EditorAddNextOccurrence, EditorAiAsk,
