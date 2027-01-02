@@ -66,21 +66,21 @@ impl Render for Host {
 
 /// What the scripted server was sent, and how it talks back.
 #[derive(Default)]
-struct Played {
-    messages: Vec<Value>,
-    reply: Option<Reply>,
+pub(super) struct Played {
+    pub(super) messages: Vec<Value>,
+    pub(super) reply: Option<Reply>,
 }
 
-struct World<'a> {
-    cx: &'a mut VisualTestContext,
-    editor: Entity<TextEditor>,
-    root: PathBuf,
-    played: Arc<Mutex<Played>>,
+pub(super) struct World<'a> {
+    pub(super) cx: &'a mut VisualTestContext,
+    pub(super) editor: Entity<TextEditor>,
+    pub(super) root: PathBuf,
+    pub(super) played: Arc<Mutex<Played>>,
 }
 
 /// Run the executor until `done` holds: the server's thread and the task pool
 /// are real threads.
-fn wait_for(
+pub(super) fn wait_for(
     cx: &mut VisualTestContext,
     what: &str,
     mut done: impl FnMut(&mut VisualTestContext) -> bool,
@@ -101,6 +101,16 @@ impl<'a> World<'a> {
     /// A project of `files` (name and text) and an editor with none of them
     /// open, attached to the running server.
     fn new(cx: &'a mut TestAppContext, name: &str, files: &[(&str, &str)]) -> Self {
+        Self::with_settings(cx, name, files, EditorSettingsSnapshot::default())
+    }
+
+    /// [`Self::new`] with the code editor's settings.
+    pub(super) fn with_settings(
+        cx: &'a mut TestAppContext,
+        name: &str,
+        files: &[(&str, &str)],
+        settings: EditorSettingsSnapshot,
+    ) -> Self {
         cx.update(|cx| ui::init(cx));
         let root = std::env::temp_dir().join(format!("pulsar_moves_{}_{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -142,7 +152,7 @@ impl<'a> World<'a> {
             server.read_with(cx, |server, _| server.is_initialized())
         });
 
-        let settings = EditorSettingsSnapshot::default().with_services(EditorServices {
+        let settings = settings.with_services(EditorServices {
             language_servers: Some(servers),
             ..Default::default()
         });
@@ -157,7 +167,7 @@ impl<'a> World<'a> {
         }
     }
 
-    fn open(&mut self, files: &[&str]) {
+    pub(super) fn open(&mut self, files: &[&str]) {
         for file in files {
             let (editor, path) = (self.editor.clone(), self.root.join(file));
             self.cx.update(|window, app| {
