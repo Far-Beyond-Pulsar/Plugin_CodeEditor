@@ -370,7 +370,7 @@ impl TextEditor {
 
     fn create_view(
         &mut self,
-        path: &PathBuf,
+        path: &std::path::Path,
         content: String,
         cx: &mut Context<Self>,
     ) -> Entity<WgpuiEditorView> {
@@ -378,11 +378,12 @@ impl TextEditor {
         let (word_wrap, auto_close) = (self.word_wrap, self.auto_close);
         let font = cx.try_global::<CodeFont>().cloned().unwrap_or_default();
         let theme = surface_theme(cx.theme(), ui_common::code_background::has_image(cx));
+        let language = ui_common::code_language::language_for(path);
         let mut surface = EditorSurface::with_language(
             content,
             mockaco_renderer::DisplayConfig::unwrapped(),
             SurfaceGeometry::default(),
-            Language::from_path(path),
+            language,
         );
         surface.set_indent_fallback(self.preferences.indent_with);
         surface.set_pair_rules(pair_rules(path));
@@ -1276,7 +1277,7 @@ fn pair_rules(path: &std::path::Path) -> PairRules {
         .and_then(|extension| extension.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let quotes: &[char] = match Language::from_path(path) {
+    let quotes: &[char] = match ui_common::code_language::language_for(path) {
         Language::Plain => &[],
         _ => match extension.as_str() {
             "md" | "markdown" => &[],

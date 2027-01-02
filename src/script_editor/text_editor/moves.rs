@@ -16,7 +16,6 @@
 use super::{lsp, shared, TextEditor};
 use crate::script_editor::ai::tools as ai_tools;
 use gpui::*;
-use mockaco_gpui::Language;
 use pulsar_lsp::{path_key, LanguageServer};
 use std::path::{is_separator, Path, PathBuf, MAIN_SEPARATOR};
 
@@ -171,7 +170,7 @@ impl TextEditor {
         ai_tools::unregister(&old);
         ai_tools::register(&path, self.ai_requests.clone());
         view.update(cx, |view, cx| {
-            view.set_language(Language::from_path(&path), cx);
+            view.set_language(ui_common::code_language::language_for(&path), cx);
             view.set_pair_rules(super::pair_rules(&path), cx);
             // Until a server has it under the new name.
             view.set_language_intelligence(false, cx);
