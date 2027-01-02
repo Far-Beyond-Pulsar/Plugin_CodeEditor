@@ -405,8 +405,6 @@ impl IgnoreRules {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::disallowed_methods, reason = "the tests make their own files")]
-
     use super::*;
 
     fn query(pattern: &str) -> Query {

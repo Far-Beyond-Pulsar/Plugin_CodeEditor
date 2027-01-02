@@ -1,7 +1,5 @@
 //! Find in Files through the editor: the key, the results and opening one.
 
-#![expect(clippy::disallowed_methods, reason = "the test makes its own files")]
-
 use super::*;
 use crate::script_editor::follow_tests::{open_tabs, tab};
 use crate::script_editor::ScriptEditor;
