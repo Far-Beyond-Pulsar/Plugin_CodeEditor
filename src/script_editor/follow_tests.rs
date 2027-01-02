@@ -1,5 +1,7 @@
 //! The dock's tabs when a workspace edit renames or deletes their files.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 use mockaco_core::TextPosition;
 use mockaco_gpui::intel::PositionEdit;
@@ -19,7 +21,7 @@ fn apply(cx: &mut VisualTestContext, change: FileChange) {
 #[gpui::test]
 fn the_edit_host_finds_an_open_file_by_its_folder(cx: &mut TestAppContext) {
     let _guard = crate::script_editor::ai::tools::lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = std::env::temp_dir().join(format!("pulsar_open_in_{}", std::process::id()));
     let folder = root.join("x");
     std::fs::create_dir_all(&folder).unwrap();
@@ -110,7 +112,7 @@ pub(super) fn type_into(
 #[gpui::test]
 fn tabs_follow_a_rename_and_close_on_a_delete(cx: &mut TestAppContext) {
     let _guard = ai::tools::lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = std::env::temp_dir().join(format!("pulsar_tabs_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();

@@ -12,6 +12,8 @@
 //!
 //! [`TextEditor`]: crate::script_editor::TextEditor
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::prompt::{region_lines, splice};
 use anyhow::{anyhow, bail, Result};
 use engine_fs::virtual_fs as vfs;

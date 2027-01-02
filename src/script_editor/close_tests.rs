@@ -1,5 +1,7 @@
 //! Closing with unsaved changes asks, and a save that fails loses nothing.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::follow_tests::{close, tab, type_into};
 use super::*;
 use std::cell::Cell;
@@ -26,7 +28,7 @@ fn open<'a>(
     files: &[PathBuf],
     cx: &'a mut TestAppContext,
 ) -> (Entity<ScriptEditor>, &'a mut VisualTestContext) {
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let slot = Rc::new(std::cell::RefCell::new(None));
     let created = slot.clone();
     let files = files.to_vec();

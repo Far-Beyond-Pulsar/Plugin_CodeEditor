@@ -2,6 +2,8 @@
 //! from the tool thread (see `ai::tools`) and are answered against the open
 //! documents here.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::{TextEditor, TextEditorEvent};
 use crate::script_editor::ai::tools::{
     apply_line_edit, key, read_lines, selection_json, BufferOp, BufferRequest,
@@ -241,7 +243,7 @@ mod tests {
         cx: &'a mut TestAppContext,
         name: &str,
     ) -> (Entity<TextEditor>, PathBuf, &'a mut VisualTestContext) {
-        cx.update(|cx| ui::init(cx));
+        cx.update(ui::init);
         let dir =
             std::env::temp_dir().join(format!("pulsar_ai_tools_{}_{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -351,7 +353,7 @@ mod tests {
     #[gpui::test]
     fn a_proposal_to_a_closed_file_opens_it_and_reviews(cx: &mut TestAppContext) {
         let _guard = lock_tests();
-        cx.update(|cx| ui::init(cx));
+        cx.update(ui::init);
         let dir =
             std::env::temp_dir().join(format!("pulsar_ai_tools_{}_closed", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
