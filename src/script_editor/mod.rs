@@ -434,7 +434,12 @@ impl ScriptEditor {
                     }
                     ProjectSearchEvent::Close => {
                         this.project_search = None;
-                        window.focus(&this.focus_handle, cx);
+                        let text = this.text_editor.read(cx).current_view();
+                        let focus = text.map_or_else(
+                            || this.focus_handle.clone(),
+                            |view| view.focus_handle(cx),
+                        );
+                        window.focus(&focus, cx);
                         cx.notify();
                     }
                 },
@@ -456,6 +461,8 @@ impl ScriptEditor {
         cx: &mut Context<Self>,
     ) {
         self.mode = ScriptEditorMode::Diff;
+        // The sidebar lists the changed files.
+        self.project_search = None;
         self.diff_files = files;
         self.selected_diff_index = if !self.diff_files.is_empty() {
             Some(0)
