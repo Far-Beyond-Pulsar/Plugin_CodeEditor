@@ -70,7 +70,7 @@ impl StandaloneApp {
         let _sub = cx.subscribe(
             &editor,
             |_this: &mut Self, _editor, event: &TextEditorEvent, _cx| {
-                #[allow(unreachable_patterns)]
+                #[expect(unreachable_patterns)]
                 match event {
                     TextEditorEvent::OpenFolderRequested(path) => {
                         tracing::info!("Folder open requested: {:?}", path);
