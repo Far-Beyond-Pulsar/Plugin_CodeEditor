@@ -14,6 +14,7 @@ mod buffer_tools;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
+mod file_style;
 mod lsp;
 pub(super) mod moves;
 #[cfg(test)]
@@ -23,23 +24,27 @@ mod save_tool;
 mod shared;
 #[cfg(test)]
 mod shared_tests;
+#[cfg(test)]
+mod style_tests;
 
 use super::ai::tools::{self as ai_tools, BufferRequest};
 use editor_task_queue::{TaskDescription, TaskDuration};
 use engine_fs::virtual_fs as vfs;
 use engine_fs::watchers::{FileWatch, WatchFile};
+use file_style::{FileStyle, Preferences};
 use gpui::*;
 use mockaco_diff::DiffRowKind;
+use mockaco_gpui::intel::PositionEdit;
 use mockaco_gpui::native::{EditorEvent, WgpuiEditorView};
 use mockaco_gpui::{
-    DiffSplitSurface, EditorSurface, IndentStyle, Language, PairRules, SurfaceColor,
-    SurfaceGeometry, SurfaceTheme,
+    DiffSplitSurface, EditorSurface, Language, PairRules, SurfaceColor, SurfaceGeometry,
+    SurfaceTheme,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use ui::notification::Notification;
 use ui::{ActiveTheme as _, ContextModal as _};
-use ui_common::appearance::CodeFont;
+use ui_common::appearance::{CodeFont, CodeRuler};
 use ui_common::in_task::InTask as _;
 
 actions!(
@@ -238,6 +243,9 @@ fn write_checked(
     vfs::save_file(path, content.as_bytes()).map_err(|error| SaveError::Failed(error.to_string()))
 }
 
+/// How long a save waits for the language server to format the file.
+const FORMAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Names the notification of a failed save, one for each file.
 struct SaveFailed;
 
@@ -245,12 +253,12 @@ pub struct TextEditor {
     focus_handle: FocusHandle,
     /// The window the editor was made in, which shows why a save failed.
     window: AnyWindowHandle,
-    /// Columns a tab stop spans and one indent level inserts (the editor's
-    /// `code_editor.tab_width` setting).
-    tab_width: usize,
-    /// What a file without indented lines is indented with (the editor's
-    /// `code_editor.indent_with` setting). A file with some keeps its own.
-    indent_with: IndentStyle,
+    /// The settings about indentation, saving and the ruler. A project's
+    /// `.editorconfig` wins over them.
+    preferences: Preferences,
+    /// Whether an explicit save formats the file first
+    /// (`code_editor.format_on_save`).
+    format_on_save: bool,
     /// Whether source views show the minimap (`code_editor.minimap`).
     show_minimap: bool,
     /// Whether source views wrap long lines (`code_editor.word_wrap`, then
@@ -347,14 +355,24 @@ impl TextEditor {
             }
         })
         .detach();
+        cx.observe_global::<CodeRuler>(|this, cx| {
+            this.preferences.ruler = cx.global::<CodeRuler>().0;
+            for file in &this.open_files {
+                this.apply_style(&file.path, &file.view, cx);
+            }
+        })
+        .detach();
+        let mut preferences = Preferences::from_settings(&settings);
+        // The setting as it is now, which may have changed since the host took
+        // its snapshot.
+        if let Some(ruler) = cx.try_global::<CodeRuler>() {
+            preferences.ruler = ruler.0;
+        }
         let mut editor = Self {
             focus_handle: cx.focus_handle(),
             window: _window.window_handle(),
-            tab_width: settings.integer("tab_width", 4).clamp(1, 16) as usize,
-            indent_with: match settings.text("indent_with", "spaces").as_str() {
-                "tabs" => IndentStyle::Tabs,
-                _ => IndentStyle::Spaces,
-            },
+            preferences,
+            format_on_save: settings.boolean("format_on_save", false),
             show_minimap: settings.boolean("minimap", true),
             // Diff views keep one row per line, so the two sides stay level.
             word_wrap: claim_open_slot && settings.boolean("word_wrap", false),
@@ -404,7 +422,7 @@ impl TextEditor {
 
     fn create_view(
         &mut self,
-        path: &PathBuf,
+        path: &std::path::Path,
         content: String,
         cx: &mut Context<Self>,
     ) -> Entity<WgpuiEditorView> {
@@ -412,13 +430,14 @@ impl TextEditor {
         let (word_wrap, auto_close) = (self.word_wrap, self.auto_close);
         let font = cx.try_global::<CodeFont>().cloned().unwrap_or_default();
         let theme = surface_theme(cx.theme(), ui_common::code_background::has_image(cx));
+        let language = ui_common::code_language::language_for(path);
         let mut surface = EditorSurface::with_language(
             content,
-            mockaco_renderer::DisplayConfig::unwrapped().tab_width(self.tab_width),
+            mockaco_renderer::DisplayConfig::unwrapped(),
             SurfaceGeometry::default(),
-            Language::from_path(path),
+            language,
         );
-        surface.set_indent_fallback(self.indent_with);
+        surface.set_indent_fallback(self.preferences.indent_with);
         surface.set_pair_rules(pair_rules(path));
         surface.set_auto_close(auto_close);
         let view = cx.new(|cx| {
@@ -429,7 +448,26 @@ impl TextEditor {
             view
         });
         view.update(cx, |view, cx| view.set_theme(theme, cx));
+        self.apply_style(path, &view, cx);
         view
+    }
+
+    /// Gives `view`, which shows `path`, the indentation, line ending and
+    /// ruler it should have.
+    fn apply_style(&self, path: &std::path::Path, view: &Entity<WgpuiEditorView>, cx: &mut App) {
+        let style = FileStyle::of(path, &self.preferences);
+        self.show_style(&style, view, cx);
+    }
+
+    fn show_style(&self, style: &FileStyle, view: &Entity<WgpuiEditorView>, cx: &mut App) {
+        let ruler = style.max_line_length.unwrap_or(self.preferences.ruler);
+        view.update(cx, |view, cx| {
+            view.surface.set_tab_width(style.tab_width);
+            view.surface.set_indent_override(style.indent);
+            view.surface.set_line_ending_override(style.line_ending);
+            view.set_ruler(ruler, cx);
+            cx.notify();
+        });
     }
 
     fn push_file(
@@ -515,7 +553,7 @@ impl TextEditor {
                 self.on_lsp_event(index, event, cx);
             }
             EditorEvent::SaveRequested => {
-                self.save_file_at(index, cx);
+                self.save_formatted(index, cx);
             }
             lsp_event => self.on_lsp_event(index, lsp_event, cx),
         }
@@ -724,6 +762,16 @@ impl TextEditor {
     /// [`Self::save_file_at`], with why it did not write. What the person
     /// needs to know or answer is shown.
     fn try_save(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        self.try_save_with(index, Vec::new(), cx)
+    }
+
+    /// [`Self::try_save`], applying a formatter's edits on the way.
+    fn try_save_with(
+        &mut self,
+        index: usize,
+        formatted: Vec<PositionEdit>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let Some(file) = self.open_files.get(index) else {
             return Err(rust_i18n::t!("CodeEditor.NoteNotOpen").to_string());
         };
@@ -731,7 +779,7 @@ impl TextEditor {
             return Err(rust_i18n::t!("CodeEditor.LoadingEllipsis").to_string());
         }
         let path = file.path.clone();
-        match self.write_to_disk(index, cx) {
+        match self.write_to_disk(index, formatted, cx) {
             Ok(()) => Ok(()),
             Err(SaveError::Failed(reason)) => {
                 tracing::error!("Could not save {:?}: {}", path, reason);
@@ -746,7 +794,12 @@ impl TextEditor {
         }
     }
 
-    fn write_to_disk(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), SaveError> {
+    fn write_to_disk(
+        &mut self,
+        index: usize,
+        formatted: Vec<PositionEdit>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveError> {
         let file = &self.open_files[index];
         if file.unreadable {
             let reason = rust_i18n::t!("CodeEditor.NotSavedUnreadable").to_string();
@@ -759,8 +812,38 @@ impl TextEditor {
             return Err(SaveError::Failed(reason));
         }
         let path = file.path.clone();
-        let content = file.view.read(cx).text();
-        write_checked(&path, &content, file.disk.as_deref(), false)?;
+        let view = file.view.clone();
+        let content = view.read(cx).text();
+        match vfs::read_to_string(&path) {
+            Ok(found) if found != content && file.disk.as_ref() != Some(&found) => {
+                return Err(SaveError::Changed(found));
+            }
+            Ok(_) => {}
+            // A file that is not there is written.
+            Err(_) if !vfs::exists(&path).unwrap_or(true) => {}
+            Err(error) => return Err(SaveError::Failed(error.to_string())),
+        }
+        // Read again: `.editorconfig` may have changed since the file opened.
+        let style = FileStyle::of(&path, &self.preferences);
+        self.show_style(&style, &view, cx);
+        let changed = view.update(cx, |view, cx| {
+            view.apply_save_edits(formatted, |text| style.tidy(text), cx)
+        });
+        let content = match changed {
+            true => {
+                // The server hears of the edits before it hears of the save.
+                self.open_files[index].version += 1;
+                self.lsp_sync(index, cx);
+                view.read(cx).text()
+            }
+            false => content,
+        };
+        vfs::save_file(&path, content.as_bytes())
+            .map_err(|error| SaveError::Failed(error.to_string()))?;
+        if changed {
+            // The edits' change event comes later, and must find them saved.
+            self.open_files[index].reloading = Some(content.clone());
+        }
         self.wrote(index, content, cx);
         Ok(())
     }
@@ -926,6 +1009,28 @@ impl TextEditor {
             Ok(())
         } else {
             Err(failed.join("; "))
+        }
+    }
+
+    /// A save the person asked for: with `format_on_save` the language server
+    /// formats the file first. The write then happens when it answers, or
+    /// after [`FORMAT_TIMEOUT`] without formatting.
+    pub fn save_current_file_formatted(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.current_file_index {
+            self.save_formatted(index, cx);
+        }
+    }
+
+    /// [`Self::save_current_file_formatted`] for the document at `path`.
+    pub fn save_path_formatted(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if let Some(index) = self.open_files.iter().position(|file| file.path == path) {
+            self.save_formatted(index, cx);
+        }
+    }
+
+    fn save_formatted(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.format_on_save || !self.format_then_save(index, cx) {
+            self.save_file_at(index, cx);
         }
     }
 
@@ -1243,7 +1348,7 @@ fn pair_rules(path: &std::path::Path) -> PairRules {
         .and_then(|extension| extension.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let quotes: &[char] = match Language::from_path(path) {
+    let quotes: &[char] = match ui_common::code_language::language_for(path) {
         Language::Plain => &[],
         _ => match extension.as_str() {
             "md" | "markdown" => &[],

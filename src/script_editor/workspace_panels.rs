@@ -1084,7 +1084,7 @@ impl Render for FilePanel {
             }))
             .on_action(cx.listener(|this, _: &EditorSave, _, cx| {
                 this.with_editor(cx, |editor, path, cx| {
-                    editor.save_path(path, cx);
+                    editor.save_path_formatted(path, cx);
                 });
             }))
             .on_action(cx.listener(|this, _: &EditorCopyPath, _, cx| {

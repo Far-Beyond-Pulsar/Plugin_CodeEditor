@@ -1006,6 +1006,54 @@ impl TextEditor {
         self.format_lines(path, lines, cx);
     }
 
+    /// Asks the server to format file `index`, and saves it with the answer,
+    /// or as it is when none comes in time. `false` when there is no server to
+    /// ask: nothing will be saved.
+    pub(super) fn format_then_save(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(file) = self.open_files.get(index) else {
+            return false;
+        };
+        if file.loading.is_some() || file.unreadable {
+            return false;
+        }
+        let Ok((_, server, view, uri)) = self.lsp_target_for(&file.path, cx) else {
+            return false;
+        };
+        let Ok(response) = server.read(cx).send_request_async(
+            "textDocument/formatting",
+            formatting_params(&view, &uri, cx),
+        ) else {
+            return false;
+        };
+        let version = view.read(cx).document_version();
+        let timeout = cx.background_executor().timer(super::FORMAT_TIMEOUT);
+        cx.spawn(async move |this, cx| {
+            let answer = std::pin::pin!(response.recv_async());
+            let edits = match futures::future::select(answer, timeout).await {
+                futures::future::Either::Left((Ok(response), _)) => {
+                    position_edits(response.get("result").unwrap_or(&Value::Null))
+                }
+                _ => {
+                    tracing::warn!("The language server did not format in time");
+                    Vec::new()
+                }
+            };
+            // The tab may be gone: closing an unsaved one asks first.
+            let _ = this.update(cx, |this, cx| {
+                let Some(index) = this.index_of_view(view.entity_id()) else {
+                    return;
+                };
+                // Edits for an older text would land in the wrong places.
+                let current = view.read(cx).document_version() == version;
+                let edits = if current { edits } else { Vec::new() };
+                // A failure is shown to the person by the save itself.
+                let _ = this.try_save_with(index, edits, cx);
+            });
+        })
+        .detach();
+        true
+    }
+
     fn format_lines(
         &mut self,
         path: &std::path::Path,
@@ -1016,13 +1064,7 @@ impl TextEditor {
             return;
         };
         let version = view.read(cx).document_version();
-        let params = json!({
-            "textDocument": { "uri": uri },
-            "options": {
-                "tabSize": self.tab_width,
-                "insertSpaces": view.read(cx).surface.indent_style() == IndentStyle::Spaces,
-            },
-        });
+        let params = formatting_params(&view, &uri, cx);
         let Ok(response) = server
             .read(cx)
             .send_request_async("textDocument/formatting", params)
@@ -1462,6 +1504,17 @@ fn position_from(value: &Value) -> Option<TextPosition> {
     Some(TextPosition {
         line: value.get("line")?.as_u64()? as usize,
         column: value.get("character")?.as_u64()? as usize,
+    })
+}
+
+fn formatting_params(view: &Entity<WgpuiEditorView>, uri: &str, cx: &App) -> Value {
+    let surface = &view.read(cx).surface;
+    json!({
+        "textDocument": { "uri": uri },
+        "options": {
+            "tabSize": surface.display().config().tab_width,
+            "insertSpaces": surface.indent_style() == IndentStyle::Spaces,
+        },
     })
 }
 

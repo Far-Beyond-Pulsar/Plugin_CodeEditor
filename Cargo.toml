@@ -45,6 +45,8 @@ mockaco-core = { workspace = true }
 mockaco-diff = { workspace = true }
 # The display configuration of a source view (its tab width).
 mockaco-renderer = { workspace = true }
+# Reads the project's `.editorconfig`.
+ec4rs = { workspace = true }
 
 # Engine dependencies
 engine_state  = { workspace = true }
@@ -65,6 +67,10 @@ serde_json = { workspace = true }
 
 # Async operations
 futures = { workspace = true }
+
+# Find in Files: ripgrep's file walker and matching engine.
+ignore = { workspace = true }
+regex = { workspace = true }
 
 # Chat-panel tools
 tool_registry = { workspace = true }
