@@ -174,11 +174,7 @@ fn listed_tabs(bound: Option<&Path>) -> Result<Vec<Value>> {
 fn save_target(args: &Value) -> Result<Tab> {
     let mut tabs = open_tabs()?;
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        let path = PathBuf::from(path);
-        let path = match project_root() {
-            Some(root) if path.is_relative() && !vfs::is_cloud_path(&path) => root.join(path),
-            _ => path,
-        };
+        let path = in_project(Path::new(path), project_root().as_deref());
         let wanted = key(&path);
         let real = resolved(&path).map(|path| key(&path));
         let open: Vec<String> = tabs.iter().map(|tab| tab.path().to_owned()).collect();
@@ -419,8 +415,8 @@ fn contained(path: &Path) -> Result<()> {
         .is_some_and(|path| is_under(&path, &canonical_root) || is_under(&path, &root));
     if !inside {
         bail!(
-            "{} is outside the open project ({}), so it was not read or opened. Pass the full \
-             path of a file in the project, or ask the user to open this one.",
+            "{} is outside the open project ({}), so it was not read or opened. Pass the path \
+             of a file in the project, or ask the user to open this one.",
             path.display(),
             root.display()
         );
@@ -523,15 +519,21 @@ fn open_as(path: &Path) -> Option<PathBuf> {
         .find(|open| resolved(open).is_some_and(|open| key(&open) == wanted))
 }
 
+/// `path` as a tool means it: a relative one is in the project at `root`. What
+/// comes back still has to pass [`contained`] before a closed file is touched.
+fn in_project(path: &Path, root: Option<&Path>) -> PathBuf {
+    match root {
+        Some(root) if path.is_relative() && !vfs::is_cloud_path(path) => root.join(path),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// The file `path` binds a call to, open or not. Callers that have none pass a
 /// path all the same: a folder (the tool panel, the project's `root`) or a name
 /// without extension that does not exist (the MCP server). A missing file with
 /// an extension counts, so the call does not land in another file.
 fn bound_file(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
-    let path = match root {
-        Some(root) if path.is_relative() && !vfs::is_cloud_path(path) => root.join(path),
-        _ => path.to_path_buf(),
-    };
+    let path = in_project(path, root);
     if let Some(open) = open_as(&path) {
         return Some(open);
     }
@@ -550,7 +552,7 @@ fn bound_file(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
 /// bound to (open or not), else the only open file.
 fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        let path = PathBuf::from(path);
+        let path = in_project(Path::new(path), project_root().as_deref());
         return Ok(open_as(&path).unwrap_or(path));
     }
     if let Some(path) = &ctx.current_file {
@@ -584,7 +586,8 @@ fn line_arg(args: &Value, name: &str) -> Result<Option<usize>> {
 fn path_schema() -> Value {
     json!({
         "type": "string",
-        "description": "File to act on. Defaults to the file the chat is about, or the only open file."
+        "description": "File to act on, as a full path or one relative to the project. Defaults to the \
+            file the chat is about, or the only open file."
     })
 }
 

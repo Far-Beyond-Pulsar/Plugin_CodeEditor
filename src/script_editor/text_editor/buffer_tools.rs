@@ -608,6 +608,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_relative_path_is_in_the_project(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, bound, cx) = open_editor(cx, "relative");
+        let project = bound.with_file_name("game");
+        std::fs::create_dir_all(project.join("notes")).unwrap();
+        *test_project() = Some(project.clone());
+        let file = project.join("notes").join("a.rs");
+        std::fs::write(&file, SOURCE).unwrap();
+
+        let args = json!({ "path": "notes/a.rs" });
+        let read = run_tool(cx, &bound, "code_editor_read", args.clone()).unwrap();
+        assert_eq!(read["source"], "disk");
+        let mut edit = edit_line_two();
+        edit["path"] = json!("notes/a.rs");
+        run_tool(cx, &bound, "code_editor_propose_edit", edit).unwrap();
+        let view = editor.read_with(cx, |editor, _| editor.view_for(&file).unwrap());
+        assert!(view.read_with(cx, |view, _| view.is_reviewing()));
+        // The open tab, by the same relative path.
+        let read = run_tool(cx, &bound, "code_editor_read", args).unwrap();
+        assert_eq!(read["source"], "buffer");
+    }
+
+    #[gpui::test]
+    fn a_relative_path_that_leaves_the_project_is_refused(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, bound, cx) = open_editor(cx, "relative_outside");
+        let project = bound.with_file_name("game");
+        let beside = bound.with_file_name("beside");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("secret.rs"), SOURCE).unwrap();
+        *test_project() = Some(project.clone());
+        let mut outside = vec!["../beside/secret.rs", "../beside/missing.rs"];
+        // A link in the project that leads out of it. Windows makes one only
+        // with the right to, so the case is left out where it cannot be made.
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&beside, project.join("link"));
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&beside, project.join("link"));
+        if linked.is_ok() {
+            outside.extend(["link/secret.rs", "link/missing.rs"]);
+        }
+        for path in outside {
+            for (tool, args) in tools_on(Path::new(path)) {
+                let case = format!("{tool} {path}");
+                let error = run_tool(cx, &bound, tool, args).expect_err(&case);
+                assert!(
+                    error.contains("outside the open project"),
+                    "{case}: {error}"
+                );
+                let open = editor.read_with(cx, |editor, _| editor.view_for(&project.join(path)));
+                assert!(open.is_none(), "{case}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn files_of_the_project_open_also_before_they_exist(cx: &mut TestAppContext) {
         let _guard = lock_tests();
         let (editor, bound, cx) = open_editor(cx, "inside");
