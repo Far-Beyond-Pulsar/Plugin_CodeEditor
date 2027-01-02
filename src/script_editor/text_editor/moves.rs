@@ -163,12 +163,15 @@ impl TextEditor {
         let old = std::mem::replace(&mut file.path, path.clone());
         let server = file.server.take().filter(|_| file.lsp_open);
         file.lsp_open = false;
+        // A read under way is of the old path.
+        file.rereading = None;
         shared::leave(file, cx);
         let view = file.view.clone();
         let loading = file.loading.is_some();
 
         ai_tools::unregister(&old);
         ai_tools::register(&path, self.ai_requests.clone());
+        self.watch_disk(index, cx);
         view.update(cx, |view, cx| {
             view.set_language(ui_common::code_language::language_for(&path), cx);
             view.set_pair_rules(super::pair_rules(&path), cx);

@@ -22,8 +22,8 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::Duration;
-use tool_registry::{DynamicTool, ToolContext, ToolRegistry};
+use std::time::{Duration, Instant};
+use tool_registry::{DynamicTool, ToolContext, ToolEffect, ToolRegistry};
 
 /// How long a tool waits for the UI thread before giving up.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -38,6 +38,11 @@ pub(crate) enum BufferOp {
     /// a file that is not open yet (see [`request_open`]).
     Open,
     OpenFiles,
+    /// Write the buffer to its file (`text_editor/save_tool.rs`). Not begun
+    /// after `until`, when the tool has given up.
+    Save {
+        until: Instant,
+    },
     Read {
         start_line: Option<usize>,
         end_line: Option<usize>,
@@ -71,6 +76,160 @@ type Senders = HashMap<String, (PathBuf, UnboundedSender<BufferRequest>)>;
 fn senders() -> &'static Mutex<Senders> {
     static SENDERS: OnceLock<Mutex<Senders>> = OnceLock::new();
     SENDERS.get_or_init(Default::default)
+}
+
+/// The working editors by their ids, also those whose files another editor
+/// opened too: the tools that answer for every tab ask each.
+type Editors = std::collections::BTreeMap<u64, UnboundedSender<BufferRequest>>;
+
+fn editors() -> &'static Mutex<Editors> {
+    static EDITORS: OnceLock<Mutex<Editors>> = OnceLock::new();
+    EDITORS.get_or_init(Default::default)
+}
+
+pub(crate) fn register_editor(id: u64, sender: UnboundedSender<BufferRequest>) {
+    if let Ok(mut editors) = editors().lock() {
+        editors.insert(id, sender);
+    }
+}
+
+pub(crate) fn unregister_editor(id: u64) {
+    if let Ok(mut editors) = editors().lock() {
+        editors.remove(&id);
+    }
+}
+
+/// A tab as its editor lists it, and where to reach that editor.
+struct Tab {
+    editor: UnboundedSender<BufferRequest>,
+    listed: Value,
+}
+
+impl Tab {
+    fn path(&self) -> &str {
+        self.listed["path"].as_str().unwrap_or_default()
+    }
+
+    fn unsaved(&self) -> bool {
+        self.listed["unsaved_changes"] == true
+    }
+}
+
+/// Every open tab of every editor.
+fn open_tabs() -> Result<Vec<Tab>> {
+    let senders: Vec<_> = editors()
+        .lock()
+        .map_err(|_| anyhow!("The editor registry is unavailable."))?
+        .values()
+        .cloned()
+        .collect();
+    let mut tabs = Vec::new();
+    for sender in senders {
+        let (reply, answer) = mpsc::channel();
+        let request = BufferRequest {
+            path: PathBuf::new(),
+            op: BufferOp::OpenFiles,
+            reply,
+        };
+        // An editor that is gone has no tabs.
+        if sender.unbounded_send(request).is_err() {
+            continue;
+        }
+        let mut listed = match answer.recv_timeout(REPLY_TIMEOUT) {
+            Ok(listed) => listed.map_err(|message| anyhow!(message))?,
+            Err(mpsc::RecvTimeoutError::Disconnected) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => bail!("An editor did not answer in time."),
+        };
+        if let Some(files) = listed.get_mut("files").and_then(Value::as_array_mut) {
+            tabs.extend(std::mem::take(files).into_iter().map(|listed| Tab {
+                editor: sender.clone(),
+                listed,
+            }));
+        }
+    }
+    Ok(tabs)
+}
+
+/// The tabs as `code_editor_list_open_files` answers them. Where there are
+/// several editors, `active` is the file the chat is about.
+fn listed_tabs(bound: Option<&Path>) -> Result<Vec<Value>> {
+    let several = editors().lock().is_ok_and(|editors| editors.len() > 1);
+    let mut tabs: Vec<Value> = open_tabs()?.into_iter().map(|tab| tab.listed).collect();
+    if several {
+        for tab in &mut tabs {
+            let active = bound.is_some_and(|bound| {
+                tab["path"]
+                    .as_str()
+                    .is_some_and(|path| key(Path::new(path)) == key(bound))
+            });
+            tab["active"] = json!(active);
+        }
+    }
+    Ok(tabs)
+}
+
+/// The tab `code_editor_save` is about: the one of `path`, which has to be
+/// open, or else the only open file with unsaved edits. A file open in two
+/// editors is saved from the one that has the edits.
+fn save_target(args: &Value) -> Result<Tab> {
+    let mut tabs = open_tabs()?;
+    if let Some(path) = args.get("path").and_then(Value::as_str) {
+        let path = in_project(Path::new(path), project_root().as_deref());
+        let wanted = key(&path);
+        let real = resolved(&path).map(|path| key(&path));
+        let open: Vec<String> = tabs.iter().map(|tab| tab.path().to_owned()).collect();
+        tabs.retain(|tab| {
+            let tab = Path::new(tab.path());
+            key(tab) == wanted
+                || real.is_some() && resolved(tab).map(|tab| key(&tab)) == real
+        });
+        if tabs.is_empty() {
+            bail!(
+                "{} is not open in the code editor, so nothing was written. Open: {}.",
+                path.display(),
+                named(&open)
+            );
+        }
+        if tabs.iter().any(Tab::unsaved) {
+            tabs.retain(Tab::unsaved);
+        }
+    } else {
+        tabs.retain(Tab::unsaved);
+        if tabs.is_empty() {
+            bail!("No open file has unsaved edits, so nothing was written.");
+        }
+    }
+    let mut paths: Vec<String> = tabs.iter().map(|tab| tab.path().to_owned()).collect();
+    paths.sort();
+    paths.dedup_by_key(|path| key(Path::new(path)));
+    if paths.len() > 1 {
+        bail!(
+            "Several open files have unsaved edits; pass `path`: {}.",
+            named(&paths)
+        );
+    }
+    if tabs.len() > 1 && tabs[0].unsaved() {
+        bail!(
+            "{} has unsaved edits in {} tabs, so nothing was written. The user has to choose.",
+            paths[0],
+            tabs.len()
+        );
+    }
+    Ok(tabs.swap_remove(0))
+}
+
+/// The first few of `paths`, and how many there are besides.
+fn named(paths: &[String]) -> String {
+    const SHOWN: usize = 10;
+    match paths {
+        [] => "nothing".to_owned(),
+        _ if paths.len() <= SHOWN => paths.join(", "),
+        _ => format!(
+            "{} and {} more",
+            paths[..SHOWN].join(", "),
+            paths.len() - SHOWN
+        ),
+    }
 }
 
 /// Paths compare equal across `\` / `/`, the Windows verbatim prefix and, on
@@ -209,6 +368,9 @@ pub(crate) fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
     if let Ok(mut map) = senders().lock() {
         map.clear();
     }
+    if let Ok(mut map) = editors().lock() {
+        map.clear();
+    }
     *test_project() = None;
     guard
 }
@@ -253,8 +415,8 @@ fn contained(path: &Path) -> Result<()> {
         .is_some_and(|path| is_under(&path, &canonical_root) || is_under(&path, &root));
     if !inside {
         bail!(
-            "{} is outside the open project ({}), so it was not read or opened. Pass the full \
-             path of a file in the project, or ask the user to open this one.",
+            "{} is outside the open project ({}), so it was not read or opened. Pass the path \
+             of a file in the project, or ask the user to open this one.",
             path.display(),
             root.display()
         );
@@ -289,8 +451,17 @@ fn call(path: &Path, op: BufferOp) -> Result<Value> {
                 path.display()
             )
         })?;
+    call_editor(&sender, path, op)
+}
+
+/// [`call`] to a chosen editor.
+fn call_editor(
+    editor: &UnboundedSender<BufferRequest>,
+    path: &Path,
+    op: BufferOp,
+) -> Result<Value> {
     let (reply, answer) = mpsc::channel();
-    sender
+    editor
         .unbounded_send(BufferRequest {
             path: path.to_path_buf(),
             op,
@@ -318,7 +489,7 @@ fn closed_text(path: &Path) -> Result<String> {
 /// `path` with links resolved. A file may not be on disk (yet), nor its
 /// folders: then the nearest folder that is gets resolved. None for a link that
 /// leads nowhere.
-fn resolved(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolved(path: &Path) -> Option<PathBuf> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {
@@ -348,15 +519,21 @@ fn open_as(path: &Path) -> Option<PathBuf> {
         .find(|open| resolved(open).is_some_and(|open| key(&open) == wanted))
 }
 
+/// `path` as a tool means it: a relative one is in the project at `root`. What
+/// comes back still has to pass [`contained`] before a closed file is touched.
+fn in_project(path: &Path, root: Option<&Path>) -> PathBuf {
+    match root {
+        Some(root) if path.is_relative() && !vfs::is_cloud_path(path) => root.join(path),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// The file `path` binds a call to, open or not. Callers that have none pass a
 /// path all the same: a folder (the tool panel, the project's `root`) or a name
 /// without extension that does not exist (the MCP server). A missing file with
 /// an extension counts, so the call does not land in another file.
 fn bound_file(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
-    let path = match root {
-        Some(root) if path.is_relative() && !vfs::is_cloud_path(path) => root.join(path),
-        _ => path.to_path_buf(),
-    };
+    let path = in_project(path, root);
     if let Some(open) = open_as(&path) {
         return Some(open);
     }
@@ -375,7 +552,7 @@ fn bound_file(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
 /// bound to (open or not), else the only open file.
 fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        let path = PathBuf::from(path);
+        let path = in_project(Path::new(path), project_root().as_deref());
         return Ok(open_as(&path).unwrap_or(path));
     }
     if let Some(path) = &ctx.current_file {
@@ -409,7 +586,8 @@ fn line_arg(args: &Value, name: &str) -> Result<Option<usize>> {
 fn path_schema() -> Value {
     json!({
         "type": "string",
-        "description": "File to act on. Defaults to the file the chat is about, or the only open file."
+        "description": "File to act on, as a full path or one relative to the project. Defaults to the \
+            file the chat is about, or the only open file."
     })
 }
 
@@ -421,23 +599,50 @@ fn registry() -> &'static ToolRegistry {
 
         add(DynamicTool::builder("code_editor_list_open_files")
             .description(
-                "List the files open in the code editor, with whether each has unsaved edits. \
-                 The first step when the user refers to \"the file\" or \"this code\".",
+                "List the files open in the code editor, every tab, with whether each has unsaved \
+                 edits, and `on_disk`: whether the file still holds what the tab last read or \
+                 wrote (`same`, `changed`, `removed`, or `unknown` for a file that is not \
+                 watched, such as one outside the project). A tab with no unsaved edits reloads \
+                 by itself when another program writes its file. The first step when the user \
+                 refers to \"the file\" or \"this code\".",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({ "type": "object", "properties": {} }))
             .handler(|_, ctx| {
-                let path = {
-                    let map = senders()
-                        .lock()
-                        .map_err(|_| anyhow!("The editor registry is unavailable."))?;
-                    ctx.current_file
-                        .clone()
-                        .filter(|path| map.contains_key(&key(path)))
-                        .or_else(|| map.values().next().map(|(path, _)| path.clone()))
-                        .ok_or_else(|| anyhow!("No file is open in the code editor."))?
-                };
-                call(&path, BufferOp::OpenFiles)
+                let files = listed_tabs(ctx.current_file.as_deref())?;
+                if files.is_empty() {
+                    bail!("No file is open in the code editor.");
+                }
+                Ok(json!({ "files": files }))
+            })
+            .build());
+
+        add(DynamicTool::builder("code_editor_save")
+            .description(
+                "Write one open file to disk as the editor shows it, which includes what the user \
+                 typed and had not saved. Pass `path`, or none when only one open file has unsaved \
+                 edits. There is no undo. Nothing is written for a file that is not open, is still \
+                 loading or could not be read, has a proposal under review, or has changed on disk \
+                 since the editor read it. An accepted proposal changes only the editor's text, so \
+                 save before building or running it.",
+            )
+            .category("code_editor")
+            .effect(ToolEffect::Destructive)
+            .parameters(json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Open file to save. Defaults to the only one with unsaved edits."
+                    }
+                }
+            }))
+            .handler(|args, _| {
+                let tab = save_target(&args)?;
+                let until = Instant::now() + REPLY_TIMEOUT;
+                let path = PathBuf::from(tab.path());
+                call_editor(&tab.editor, &path, BufferOp::Save { until })
             })
             .build());
 
@@ -449,6 +654,7 @@ fn registry() -> &'static ToolRegistry {
                  — a closed file has no unsaved edits — and the result says which.",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -485,6 +691,7 @@ fn registry() -> &'static ToolRegistry {
                  range, and the caret position. Use it when the user says \"this\" or \"the selected code\".",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({ "type": "object", "properties": { "path": path_schema() } }))
             .handler(|args, ctx| call(&target(ctx, &args)?, BufferOp::Selection))
             .build());
@@ -496,6 +703,7 @@ fn registry() -> &'static ToolRegistry {
                  servers attached; the answer says so instead of opening it.",
             )
             .category("code_editor")
+            .effect(ToolEffect::ReadOnly)
             .parameters(json!({ "type": "object", "properties": { "path": path_schema() } }))
             .handler(|args, ctx| {
                 let path = target(ctx, &args)?;
@@ -526,6 +734,7 @@ fn registry() -> &'static ToolRegistry {
                  pending per file.",
             )
             .category("code_editor")
+            .effect(ToolEffect::Writes)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -586,6 +795,7 @@ fn registry() -> &'static ToolRegistry {
                  review can be shown; focus is not stolen.",
             )
             .category("code_editor")
+            .effect(ToolEffect::Writes)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -613,6 +823,7 @@ fn registry() -> &'static ToolRegistry {
         add(DynamicTool::builder("code_editor_go_to")
             .description("Scroll the editor to a line and put the caret there.")
             .category("code_editor")
+            .effect(ToolEffect::Writes)
             .parameters(json!({
                 "type": "object",
                 "properties": {
@@ -643,11 +854,14 @@ pub fn ai_tools() -> Vec<AiToolDefinition> {
         .definitions()
         .into_iter()
         .map(|def| {
-            let tool = AiToolDefinition::new(def.name, def.description, def.parameters_schema);
-            match def.category {
-                Some(category) => tool.with_category(category),
-                None => tool,
+            let mut tool = AiToolDefinition::new(def.name, def.description, def.parameters_schema);
+            if let Some(category) = def.category {
+                tool = tool.with_category(category);
             }
+            if let Some(effect) = def.effect {
+                tool = tool.with_effect(effect);
+            }
+            tool
         })
         .collect()
 }
