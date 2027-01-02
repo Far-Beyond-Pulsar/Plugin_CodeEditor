@@ -21,7 +21,7 @@ use ui::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState, TextInput},
-    scroll::Scrollbar,
+    scroll::{Scrollbar, ScrollbarState},
     v_flex, ActiveTheme, IconName, Selectable as _, Sizable as _,
 };
 
@@ -93,6 +93,7 @@ pub(crate) struct ProjectSearch {
     /// Waits for typing to pause, then takes the results.
     task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
+    scrollbar: ScrollbarState,
     _subscription: Subscription,
 }
 
@@ -130,6 +131,7 @@ impl ProjectSearch {
             cancel: Cancel::default(),
             task: None,
             scroll: UniformListScrollHandle::new(),
+            scrollbar: ScrollbarState::default(),
             _subscription: subscription,
         }
     }
@@ -402,7 +404,7 @@ impl Render for ProjectSearch {
             }),
         )
         .size_full()
-        .track_scroll(self.scroll.clone());
+        .track_scroll(&self.scroll);
 
         v_flex()
             .key_context(CONTEXT)
@@ -460,7 +462,7 @@ impl Render for ProjectSearch {
                     .min_h_0()
                     .relative()
                     .child(list)
-                    .child(Scrollbar::uniform_scroll(&self.scroll, &self.scroll)),
+                    .child(Scrollbar::uniform_scroll(&self.scrollbar, &self.scroll)),
             )
     }
 }
