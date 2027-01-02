@@ -2,6 +2,9 @@
 name = "script_editor_plugin"
 version = "0.1.5"
 edition = "2021"
+license = "MPL-2.0"
+authors = ["Far Beyond Pulsar"]
+repository = "https://github.com/Far-Beyond-Pulsar/Plugin_CodeEditor"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
