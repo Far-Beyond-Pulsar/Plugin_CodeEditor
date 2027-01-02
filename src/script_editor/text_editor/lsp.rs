@@ -771,7 +771,7 @@ impl TextEditor {
     }
 
     /// The index of `path` and the request target, or a reason there is none.
-    fn lsp_target_for(
+    pub(super) fn lsp_target_for(
         &self,
         path: &std::path::Path,
         cx: &Context<Self>,
@@ -1381,7 +1381,7 @@ impl pulsar_lsp::BufferEdits<App> for EditorBuffers {
 
 // ---- protocol conversions ---------------------------------------------------
 
-fn position_json(position: TextPosition) -> Value {
+pub(super) fn position_json(position: TextPosition) -> Value {
     json!({ "line": position.line, "character": position.column })
 }
 

@@ -15,6 +15,7 @@ mod lsp;
 pub(super) mod moves;
 #[cfg(test)]
 mod moves_tests;
+mod quick_fixes;
 mod shared;
 #[cfg(test)]
 mod shared_tests;
@@ -85,6 +86,8 @@ actions!(
         EditorToggleFindCase,
         EditorToggleFindWholeWord,
         EditorToggleFindRegex,
+        /// Lists the language server's fixes at the caret (Ctrl+.).
+        EditorQuickFix,
         /// The AI commands: Ctrl+I opens the inline prompt (Edit); these open
         /// it already set to one kind of request.
         EditorAiEdit,
@@ -97,6 +100,7 @@ actions!(
 );
 
 pub use lsp::{LocationItem, LocationList};
+pub use quick_fixes::QuickFix;
 
 /// Runs one of the open file's language server commands (its spec's
 /// `ServerCommandSpec`: Rust's "Expand Macro Recursively"), by id.
