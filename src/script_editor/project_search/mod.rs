@@ -107,16 +107,17 @@ impl ProjectSearch {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t!("CodeEditor.SearchInFiles").to_string())
+            InputState::new(window, cx).placeholder(t!("CodeEditor.SearchInFiles").to_string())
         });
-        let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
-            match event {
-                InputEvent::Change => this.search(PAUSE, cx),
-                InputEvent::PressEnter { .. } => this.search(Duration::ZERO, cx),
-                _ => {}
-            }
-        });
+        let subscription =
+            cx.subscribe(
+                &input,
+                |this: &mut Self, _, event: &InputEvent, cx| match event {
+                    InputEvent::Change => this.search(PAUSE, cx),
+                    InputEvent::PressEnter { .. } => this.search(Duration::ZERO, cx),
+                    _ => {}
+                },
+            );
         Self {
             input,
             case_sensitive: false,
@@ -268,7 +269,9 @@ impl ProjectSearch {
         let summary = match &self.status {
             Status::Idle => return String::new(),
             Status::Failed(why) => return why.clone(),
-            Status::Searching if self.matches == 0 => return t!("CodeEditor.Searching").to_string(),
+            Status::Searching if self.matches == 0 => {
+                return t!("CodeEditor.Searching").to_string()
+            }
             Status::Searching => None,
             Status::Done(summary) => Some(summary),
         };
@@ -409,9 +412,9 @@ impl Render for ProjectSearch {
         v_flex()
             .key_context(CONTEXT)
             .size_full()
-            .on_action(cx.listener(|_, _: &CloseFindInFiles, _, cx| {
-                cx.emit(ProjectSearchEvent::Close)
-            }))
+            .on_action(
+                cx.listener(|_, _: &CloseFindInFiles, _, cx| cx.emit(ProjectSearchEvent::Close)),
+            )
             .on_action(cx.listener(|this, _: &EditorToggleFindCase, _, cx| {
                 this.toggle(|this| &mut this.case_sensitive, cx)
             }))

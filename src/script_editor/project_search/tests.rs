@@ -27,7 +27,10 @@ fn the_key_opens_the_search_and_a_match_opens_its_file(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("secondary-shift-f");
     let search = editor
         .read_with(cx, |editor: &ScriptEditor, _| {
-            editor.project_search.as_ref().map(|(search, _)| search.clone())
+            editor
+                .project_search
+                .as_ref()
+                .map(|(search, _)| search.clone())
         })
         .expect("the search is shown");
     cx.simulate_input("needle");
@@ -55,6 +58,8 @@ fn the_key_opens_the_search_and_a_match_opens_its_file(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(editor.read_with(cx, |editor: &ScriptEditor, _| editor.project_search.is_none()));
+    assert!(editor.read_with(cx, |editor: &ScriptEditor, _| editor
+        .project_search
+        .is_none()));
     std::fs::remove_dir_all(&root).unwrap();
 }
