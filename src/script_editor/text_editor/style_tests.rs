@@ -4,6 +4,7 @@
 use super::moves_tests::{wait_for, World};
 use super::*;
 use mockaco_core::{Selection, SelectionSet};
+use mockaco_gpui::IndentStyle;
 use plugin_editor_api::{EditorSettingValue, EditorSettingsSnapshot};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -20,7 +21,7 @@ fn settings(on: &[&str]) -> EditorSettingsSnapshot {
 }
 
 impl World<'_> {
-    fn view(&mut self, file: &str) -> Entity<WgpuiEditorView> {
+    fn view_of(&mut self, file: &str) -> Entity<WgpuiEditorView> {
         let path = self.root.join(file);
         self.editor
             .read_with(self.cx, |editor, _| editor.view_for(&path))
@@ -68,7 +69,7 @@ fn a_save_tidies_in_one_undo_step_and_keeps_the_caret(cx: &mut TestAppContext) {
         settings(&["trim_trailing_whitespace", "insert_final_newline"]),
     );
     world.open(&["a.mvt"]);
-    let view = world.view("a.mvt");
+    let view = world.view_of("a.mvt");
     view.update(world.cx, |view, cx| view.go_to(1, 3, cx));
 
     world.save_formatted("a.mvt");
@@ -98,7 +99,7 @@ fn editorconfig_sets_the_ruler_the_tabs_and_the_line_endings(cx: &mut TestAppCon
         EditorSettingsSnapshot::default(),
     );
     world.open(&["a.mvt"]);
-    let view = world.view("a.mvt");
+    let view = world.view_of("a.mvt");
     view.read_with(world.cx, |view, _| {
         assert_eq!(view.ruler(), 90);
         assert_eq!(view.surface.display().config().tab_width, 8);

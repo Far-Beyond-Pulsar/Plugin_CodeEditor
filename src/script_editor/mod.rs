@@ -806,8 +806,9 @@ impl ScriptEditor {
                             .ghost()
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.text_editor
-                                    .update(cx, |editor, cx| editor.save_current_file_formatted(cx));
+                                this.text_editor.update(cx, |editor, cx| {
+                                    editor.save_current_file_formatted(cx)
+                                });
                             })),
                     ),
             )

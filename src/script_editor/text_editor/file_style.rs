@@ -232,8 +232,7 @@ mod tests {
 
     #[test]
     fn editorconfig_wins_and_the_nearest_one_wins() {
-        let folder =
-            std::env::temp_dir().join(format!("ce-editorconfig-{}", uuid::Uuid::new_v4()));
+        let folder = std::env::temp_dir().join(format!("ce-editorconfig-{}", uuid::Uuid::new_v4()));
         let inner = folder.join("inner");
         std::fs::create_dir_all(&inner).unwrap();
         std::fs::write(

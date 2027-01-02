@@ -31,8 +31,8 @@ use mockaco_diff::DiffRowKind;
 use mockaco_gpui::intel::PositionEdit;
 use mockaco_gpui::native::{EditorEvent, WgpuiEditorView};
 use mockaco_gpui::{
-    DiffSplitSurface, EditorSurface, IndentStyle, Language, PairRules, SurfaceColor,
-    SurfaceGeometry, SurfaceTheme,
+    DiffSplitSurface, EditorSurface, Language, PairRules, SurfaceColor, SurfaceGeometry,
+    SurfaceTheme,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

@@ -1019,10 +1019,10 @@ impl TextEditor {
         let Ok((_, server, view, uri)) = self.lsp_target_for(&file.path, cx) else {
             return false;
         };
-        let Ok(response) = server
-            .read(cx)
-            .send_request_async("textDocument/formatting", formatting_params(&view, &uri, cx))
-        else {
+        let Ok(response) = server.read(cx).send_request_async(
+            "textDocument/formatting",
+            formatting_params(&view, &uri, cx),
+        ) else {
             return false;
         };
         let version = view.read(cx).document_version();
