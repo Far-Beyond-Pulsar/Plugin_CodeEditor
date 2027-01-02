@@ -377,12 +377,11 @@ impl ScriptEditor {
     fn save_current_file(
         &mut self,
         _action: &SaveCurrentFile,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.text_editor.update(cx, |editor, cx| {
-            editor.save_current_file(window, cx);
-        });
+        self.text_editor
+            .update(cx, |editor, cx| editor.save_current_file_formatted(cx));
     }
 
     fn close_current_file(
@@ -806,9 +805,10 @@ impl ScriptEditor {
                             })
                             .ghost()
                             .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.text_editor
-                                    .update(cx, |editor, cx| editor.save_current_file(window, cx));
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.text_editor.update(cx, |editor, cx| {
+                                    editor.save_current_file_formatted(cx)
+                                });
                             })),
                     ),
             )
