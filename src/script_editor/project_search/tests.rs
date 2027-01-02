@@ -1,5 +1,7 @@
 //! Find in Files through the editor: the key, the results and opening one.
 
+#![expect(clippy::disallowed_methods, reason = "the test makes its own files")]
+
 use super::*;
 use crate::script_editor::follow_tests::{open_tabs, tab};
 use crate::script_editor::ScriptEditor;
@@ -9,7 +11,7 @@ use core::prelude::v1::test;
 #[gpui::test]
 fn the_key_opens_the_search_and_a_match_opens_its_file(cx: &mut TestAppContext) {
     let _guard = crate::script_editor::ai::tools::lock_tests();
-    cx.update(|cx| ui::init(cx));
+    cx.update(ui::init);
     let root = std::env::temp_dir().join(format!("pulsar_find_ui_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
